@@ -2,7 +2,7 @@
 Author: Hoang Phuc Vu
 
 ## The business
-SAMANTHAA (Stop Asking Me, Ask New Tech Help AI Assistant) is a sports analytics platform that predicts the outcome of English Premier League football matches based on historical performance data, goal differentials, and recent form trends. Today, football fans and analysts struggle to synthesize scattered performance statistics, miss underlying defensive/offensive momentum shifts, and lack objective data-grounded match outcome probabilities. SAMANTHAA delivers factual match previews, historical head-to-head comparisons, and predicted outcome probabilities directly from verified database records, while routing all profile and alert threshold modifications through a human review gate.
+SAMANTHAA (Stop Asking Me, Ask New Tech Help AI Assistant) is a sports analytics platform that predicts the outcome of English Premier League football matches based on historical performance data, goal differentials, and recent form trends. 
 
 ## Who uses it
 * **The Chat tab:** Football fans, club supporters, and sports analysts interacting with SAMANTHAA to query upcoming fixtures, inspect team performance metrics, and request profile/alert threshold updates.

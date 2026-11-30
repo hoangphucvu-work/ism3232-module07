@@ -1,22 +1,40 @@
 # keyword_model.py
-# Author: Hoang Phuc Vu
+# Author: Vu Hoang Phuc
+# Offline rule-based model for laptops without Ollama.
 
 
 class KeywordModel:
-    """A stand-in model that decides with keyword rules. It needs no AI."""
+    """Simple rule-based fallback model that uses the same decide() interface."""
 
-    def decide(self, instructions, history, tools):
-        """Return a reply or a tool request, based on the last message."""
-        last = history[-1]
-        if last["role"] == "tool":
-            return {"text": last["content"]}
-        text = last["content"].lower()
-        if "order" in text:
-            return {"tool": "look_up_order", "arguments": {"order_id": last["content"]}}
-        if "stock" in text:
-            return {"tool": "check_stock", "arguments": {"item": last["content"]}}
-        if "hello" in text:
-            return {"text": "Hello! How can I help you today?"}
+    def decide(self, messages, tool_list):
+        """Pick an EPL tool or friendly reply using simple keyword rules."""
+        if messages and messages[-1]["role"] == "tool":
+            return {"type": "reply", "text": messages[-1]["content"]}
+
+        last_user = ""
+        for msg in reversed(messages):
+            if msg["role"] == "user":
+                last_user = msg["content"]
+                break
+
+        for word in last_user.split():
+            cleaned = word.strip("?.!,#").upper()
+            if (
+                cleaned.startswith("EPL")
+                and len(cleaned) == 6
+                and cleaned[3:].isdigit()
+            ):
+                return {
+                    "type": "tool",
+                    "name": "look_up_match",
+                    "arguments": {"match_id": cleaned},
+                }
+
         return {
-            "text": "I'm not sure how to help with that. I can check an order or stock."
+            "type": "reply",
+            "text": (
+                "Hey! Give me the exact two English Premier League team names "
+                "(or a match ID like EPL100) and I'll break down the Home Win, "
+                "Draw, and Away Win probabilities for you."
+            ),
         }

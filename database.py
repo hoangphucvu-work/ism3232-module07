@@ -1,8 +1,11 @@
 # database.py
-# Hoang Phuc Vu
+# Author: Vu Hoang Phuc
+# SQLite data layer for SAMANTHAA — English Premier League Match Predictor.
 
 import os
 import sqlite3
+
+VALID_CHANGE_TYPES = {"squad_update", "form_correction", "fixture_update"}
 
 
 def query_all(db_file, sql, values=()):
@@ -23,7 +26,7 @@ def query_one(db_file, sql, values=()):
 
 
 def change(db_file, sql, values=()):
-    """Run an INSERT or UPDATE, save it, and return the ID of the last row inserted."""
+    """Run an INSERT or UPDATE, save it, and return the last inserted row ID."""
     conn = sqlite3.connect(db_file)
     cursor = conn.execute(sql, values)
     conn.commit()
@@ -33,7 +36,7 @@ def change(db_file, sql, values=()):
 
 
 def create_tables(db_file):
-    """Create the tables and sample rows from schema.sql unless already present."""
+    """Create the tables and sample rows from schema.sql unless already there."""
     with open("schema.sql", encoding="utf-8") as f:
         script = f.read()
     conn = sqlite3.connect(db_file)
@@ -43,37 +46,53 @@ def create_tables(db_file):
 
 
 def reset_database(db_file):
-    """Delete db_file if it exists and rebuild it cleanly from schema.sql."""
+    """Delete db_file if present and rebuild it cleanly from schema.sql."""
     if os.path.exists(db_file):
         os.remove(db_file)
     create_tables(db_file)
 
 
-def find_order(db_file, order_id):
-    """Return one order as a dict, or None if no order matches order_id exactly."""
-    return query_one(db_file, "SELECT * FROM orders WHERE order_id = ?", (order_id,))
+def find_team(db_file, team_name):
+    """Return one EPL team as a dict, or None if no exact match exists."""
+    return query_one(db_file, "SELECT * FROM teams WHERE team_name = ?", (team_name,))
 
 
-def all_orders(db_file):
-    """Return every order sorted by order_id."""
-    return query_all(db_file, "SELECT * FROM orders ORDER BY order_id")
+def all_teams(db_file):
+    """Return every EPL team ordered by points descending, then name."""
+    return query_all(db_file, "SELECT * FROM teams ORDER BY points DESC, team_name ASC")
 
 
-def product_names(db_file):
-    """Return a sorted list of all product names."""
-    rows = query_all(db_file, "SELECT name FROM products ORDER BY name")
-    return [row["name"] for row in rows]
+def team_names(db_file):
+    """Return a sorted list of all EPL team names."""
+    rows = query_all(db_file, "SELECT team_name FROM teams ORDER BY team_name")
+    return [row["team_name"] for row in rows]
 
 
-def find_product(db_file, name):
-    """Return one product as a dict, or None if no product matches name."""
-    return query_one(db_file, "SELECT * FROM products WHERE name = ?", (name,))
+def find_match(db_file, match_id):
+    """Return one match by exact match_id, or None if not found."""
+    return query_one(db_file, "SELECT * FROM matches WHERE match_id = ?", (match_id,))
 
 
-def add_change_request(db_file, order_id, new_address):
-    """File a new address change request waiting for staff and return its number."""
-    sql = "INSERT INTO change_requests (order_id, new_address) VALUES (?, ?)"
-    return change(db_file, sql, (order_id, new_address))
+def find_match_by_teams(db_file, home_team, away_team):
+    """Return one match matching exact home_team and away_team, or None."""
+    sql = "SELECT * FROM matches WHERE home_team = ? AND away_team = ?"
+    return query_one(db_file, sql, (home_team, away_team))
+
+
+def all_matches(db_file):
+    """Return every EPL match sorted by match_id."""
+    return query_all(db_file, "SELECT * FROM matches ORDER BY match_id")
+
+
+def add_change_request(db_file, change_type, target_id, new_value):
+    """File a pending staff-approval request and return its request number."""
+    if change_type not in VALID_CHANGE_TYPES:
+        raise ValueError(f"Unsupported change_type: {change_type}")
+    sql = (
+        "INSERT INTO change_requests (change_type, target_id, new_value) "
+        "VALUES (?, ?, ?)"
+    )
+    return change(db_file, sql, (change_type, target_id, new_value))
 
 
 def find_request(db_file, number):
@@ -90,17 +109,37 @@ def waiting_requests(db_file):
 
 
 def approve_request(db_file, number):
-    """Approve one waiting request: update order address and mark approved once."""
+    """Approve one waiting request: apply the update once and mark approved."""
     request = find_request(db_file, number)
     if request is None:
         return f"There is no request {number}."
     if request["status"] != "waiting":
         return f"Request {number} is already {request['status']}."
+
+    change_type = request["change_type"]
+    target_id = request["target_id"]
+    new_value = request["new_value"]
+
     conn = sqlite3.connect(db_file)
-    conn.execute(
-        "UPDATE orders SET address = ? WHERE order_id = ?",
-        (request["new_address"], request["order_id"]),
-    )
+    if change_type == "squad_update":
+        conn.execute(
+            "UPDATE teams SET injury_note = ? WHERE team_name = ?",
+            (new_value, target_id),
+        )
+    elif change_type == "form_correction":
+        conn.execute(
+            "UPDATE teams SET recent_form = ? WHERE team_name = ?",
+            (new_value, target_id),
+        )
+    elif change_type == "fixture_update":
+        conn.execute(
+            "UPDATE matches SET status = ? WHERE match_id = ?",
+            (new_value, target_id),
+        )
+    else:
+        conn.close()
+        return f"Unknown change type: {change_type}."
+
     conn.execute(
         "UPDATE change_requests SET status = 'approved' WHERE number = ?", (number,)
     )
@@ -110,7 +149,7 @@ def approve_request(db_file, number):
 
 
 def reject_request(db_file, number):
-    """Reject one waiting request without modifying the order."""
+    """Reject one waiting request without modifying teams or matches."""
     request = find_request(db_file, number)
     if request is None:
         return f"There is no request {number}."
@@ -122,9 +161,9 @@ def reject_request(db_file, number):
 
 
 def status_report(db_file):
-    """Return order counts grouped by fulfillment status."""
+    """Return match counts grouped by fixture status."""
     sql = (
-        "SELECT status, COUNT(*) AS order_count "
-        "FROM orders GROUP BY status ORDER BY status"
+        "SELECT status, COUNT(*) AS match_count "
+        "FROM matches GROUP BY status ORDER BY status"
     )
     return query_all(db_file, sql)
