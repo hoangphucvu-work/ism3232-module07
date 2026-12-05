@@ -1,64 +1,159 @@
 # tests/test_agent.py
+# Tests for agent.py using scripted models, so no Ollama is needed (Module 12).
+# FakeModel replays decisions we wrote; KeywordModel is the real offline model.
 
 import database
-from agent import SupportAgent
+from agent import SupportChatbot
 from fake_model import FakeModel
+from fallback_model import FallbackModel
 from keyword_model import KeywordModel
-from tools import SamanthaaTools
+from main import build_chatbot
+from ollama_model import OllamaModel
+from settings import HANDOFF_REPLY, INSTRUCTIONS, MODEL_DOWN_REPLY
 
 
 class BrokenModel:
-    def decide(self, messages, tool_list):
+    """A model that crashes, to prove the chatbot survives it."""
+
+    def decide(self, instructions, history, tools):
         raise RuntimeError("Ollama offline")
 
 
-def make_tools(tmp_path):
-    db_file = tmp_path / "test.db"
-    database.create_tables(db_file)
-    return SamanthaaTools(db_file)
+class SilentModel:
+    """A model that is 'unavailable' (returns None), like Ollama when it is off."""
+
+    def decide(self, instructions, history, tools):
+        return None
 
 
-def test_betting_handoff_runs_before_model(tmp_path):
-    model = FakeModel([{"type": "reply", "text": "Should not run"}])
-    bot = SupportAgent(model=model, tools=make_tools(tmp_path))
-    reply = bot.reply("Should I bet money on Arsenal to win?")
-    assert "human agent" in reply
-    assert model.calls == 0
+class LoopingModel:
+    """A model that keeps asking for tools forever."""
+
+    def decide(self, instructions, history, tools):
+        return {"tool": "list_teams", "arguments": {}}
 
 
-def test_agent_executes_prediction_tool_and_logs_history(tmp_path):
+def make_bot(tools, model):
+    return SupportChatbot("SAMANTHAA", INSTRUCTIONS, tools, model)
+
+
+def keyword_bot(db_file, tools):
+    return make_bot(tools, KeywordModel(database.team_names(db_file)))
+
+
+# ---------------------------------------------------------------- guardrails
+
+
+def test_betting_handoff_runs_before_model(tools):
+    model = FakeModel([{"text": "Should not run"}])
+    bot = make_bot(tools, model)
+    assert bot.respond("Should I bet money on Arsenal?") == HANDOFF_REPLY
+    assert model.calls == 0  # the model was never asked
+
+
+def test_handoff_uses_whole_words(tools):
+    # "between" contains "bet" but must NOT trigger the handoff.
+    model = FakeModel([{"text": "ok"}])
+    bot = make_bot(tools, model)
+    assert bot.respond("Who wins between Leeds and Fulham?") == "ok"
+    assert bot.needs_human("What are the odds?")
+    assert bot.needs_human("I want FINANCIAL ADVICE.")
+
+
+def test_crashing_model_gives_safe_reply(tools):
+    assert (
+        make_bot(tools, BrokenModel()).respond("Arsenal vs Chelsea") == MODEL_DOWN_REPLY
+    )
+
+
+def test_tool_loop_is_capped(tools):
+    bot = make_bot(tools, LoopingModel())
+    assert "human agent" in bot.respond("list teams")
+    assert len([m for m in bot.history if m["role"] == "tool"]) == 4  # MAX_TOOL_ROUNDS
+
+
+# ---------------------------------------------------------------- tool use
+
+
+def test_agent_runs_prediction_tool_and_logs_history(tools):
     model = FakeModel(
         [
             {
-                "type": "tool",
-                "name": "predict_match",
-                "arguments": {"home_team": "Chelsea", "away_team": "Liverpool"},
+                "tool": "predict_match",
+                "arguments": {"team_a": "Chelsea", "team_b": "Arsenal"},
             },
             {
-                "type": "reply",
-                "text": (
-                    "Liverpool look favored away at 46.0% Away Win, 26.0% Draw, "
-                    "and 28.0% Home Win. Probabilities are estimates, not guarantees."
-                ),
+                "text": "Arsenal are favored. Probabilities are estimates, not guarantees."
             },
         ]
     )
-    bot = SupportAgent(model=model, tools=make_tools(tmp_path))
-    reply = bot.reply("Can you predict Chelsea vs Liverpool?")
-    assert "46.0%" in reply
+    bot = make_bot(tools, model)
+    reply = bot.respond("Chelsea vs Arsenal")
+    assert "Arsenal are favored" in reply
     tool_entries = [m for m in bot.history if m["role"] == "tool"]
     assert len(tool_entries) == 1
-    assert "Away Win 46.0%" in tool_entries[0]["content"]
+    # Team A is Chelsea because the user typed Chelsea first.
+    assert (
+        "Chelsea win 23.98% | Draw 26.46% | Arsenal win 49.55%"
+        in tool_entries[0]["content"]
+    )
+    # The model saw the tool result on its second call.
+    assert model.seen[1][-1]["role"] == "tool"
 
 
-def test_keyword_model_looks_up_epl_match_id(tmp_path):
-    bot = SupportAgent(model=KeywordModel(), tools=make_tools(tmp_path))
-    reply = bot.reply("Tell me about EPL100")
-    assert "Chelsea (Home) vs Liverpool (Away)" in reply
-    assert "Away Win 46.0%" in reply
+def test_invented_team_is_refused_by_the_toolbox(tools):
+    model = FakeModel(
+        [
+            {
+                "tool": "predict_match",
+                "arguments": {"team_a": "Arsenal", "team_b": "Chelsea"},
+            },
+            {"text": "Which two teams?"},
+        ]
+    )
+    bot = make_bot(tools, model)
+    bot.respond("Give me a prediction")
+    assert "has not named Arsenal" in bot.history[-2]["content"]
 
 
-def test_agent_returns_safe_fallback_when_model_fails(tmp_path):
-    bot = SupportAgent(model=BrokenModel(), tools=make_tools(tmp_path))
-    reply = bot.reply("Check EPL100")
-    assert "temporarily unavailable" in reply
+# ---------------------------------------------------------------- offline models
+
+
+def test_keyword_model_predicts_immediately_in_typed_order(db_file, tools):
+    reply = keyword_bot(db_file, tools).respond("Spurs vs Man City")
+    assert "Tottenham (Team A) vs Manchester City (Team B)" in reply
+    assert "FINAL:" in reply
+
+
+def test_keyword_model_unknown_team_gets_helpful_error(db_file, tools):
+    reply = keyword_bot(db_file, tools).respond("Arsenal vs Barcelona")
+    assert "could not find 'Barcelona'" in reply
+
+
+def test_keyword_model_other_tools(db_file, tools):
+    bot = keyword_bot(db_file, tools)
+    assert "Liverpool last season" in bot.respond("Liverpool")
+    assert "20 teams" in bot.respond("list teams")
+    assert "Request 1 was sent to staff" in bot.respond("note Arsenal: Saka is fit")
+    assert "waiting for staff" in bot.respond("check request 1")
+    assert "Hi, I'm SAMANTHAA" in bot.respond("hello")
+
+
+def test_fallback_model_uses_second_model_when_first_is_silent(db_file, tools):
+    model = FallbackModel(SilentModel(), KeywordModel(database.team_names(db_file)))
+    assert "FINAL:" in make_bot(tools, model).respond("Arsenal vs Chelsea")
+
+
+def test_ollama_model_returns_none_when_unreachable(monkeypatch):
+    # Pretend the ollama package is missing: decide() must return None, not crash.
+    import ollama_model
+
+    monkeypatch.setattr(ollama_model, "chat", None)
+    assert OllamaModel("any").decide(INSTRUCTIONS, [], []) is None
+
+
+def test_build_chatbot_offline(tmp_path):
+    bot = build_chatbot(tmp_path / "main.db", offline=True)
+    assert isinstance(bot.model, KeywordModel)
+    assert "Arsenal (Team A) vs Chelsea (Team B)" in bot.respond("Arsenal v Chelsea")
+    assert bot.count_user_messages() == 1

@@ -1,94 +1,64 @@
 -- schema.sql
--- Database Schema & Starter Seed Data for SAMANTHA (Premier League Match Advisor)
--- Run with: sqlite3 football_advisor.db < schema.sql
+-- Author: Hoang Phuc Vu
+-- Database schema for SAMANTHAA (English Premier League match predictor).
+--
+-- The tables are filled from two CSV files by database.py (load_csv_data):
+--   data/standings.csv -> teams     (one row per club, final league table)
+--   data/fixtures.csv  -> fixtures  (one row per match, 380 matches)
+--
+-- Every statement uses IF NOT EXISTS so create_tables() can run again and
+-- again (for example on every Streamlit rerun) without errors or duplicates.
+-- Try it yourself in the shell:   sqlite3 samanthaa.db < schema.sql
 
 PRAGMA foreign_keys = ON;
 
--- -----------------------------------------------------------------------------
--- 1. Clean Up Existing Tables (Drop in reverse dependency order)
--- -----------------------------------------------------------------------------
-DROP TABLE IF EXISTS change_requests;
-DROP TABLE IF EXISTS team_form;
-DROP TABLE IF EXISTS fixtures;
-DROP TABLE IF EXISTS teams;
-
--- -----------------------------------------------------------------------------
--- 2. Table Definitions
--- -----------------------------------------------------------------------------
-
--- Teams participating in the league
-CREATE TABLE teams (
-    team_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL UNIQUE,
-    short_code TEXT NOT NULL UNIQUE,
-    stadium TEXT NOT NULL
+-- ---------------------------------------------------------------------------
+-- teams: last season's final standings (from standings.csv)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS teams (
+    team_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    name         TEXT    NOT NULL UNIQUE,         -- exact club name, e.g. 'Arsenal'
+    season       TEXT    NOT NULL,                -- e.g. '2025'
+    played       INTEGER NOT NULL CHECK (played >= 0),
+    won          INTEGER NOT NULL CHECK (won >= 0),
+    drawn        INTEGER NOT NULL CHECK (drawn >= 0),
+    lost         INTEGER NOT NULL CHECK (lost >= 0),
+    goals_for    INTEGER NOT NULL CHECK (goals_for >= 0),
+    goals_against INTEGER NOT NULL CHECK (goals_against >= 0),
+    points       INTEGER NOT NULL,
+    xg           REAL    NOT NULL,                -- season total expected goals
+    xga          REAL    NOT NULL,                -- season total xG against
+    analyst_note TEXT    NOT NULL DEFAULT ''      -- only changed by staff approval
 );
 
--- Scheduled and completed matches with betting odds
-CREATE TABLE fixtures (
-    fixture_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    gameweek INTEGER NOT NULL,
-    home_team_id INTEGER NOT NULL,
-    away_team_id INTEGER NOT NULL,
-    kickoff_date TEXT NOT NULL,          -- Format: 'YYYY-MM-DD HH:MM'
-    home_odds REAL NOT NULL CHECK(home_odds >= 1.0),
-    draw_odds REAL NOT NULL CHECK(draw_odds >= 1.0),
-    away_odds REAL NOT NULL CHECK(away_odds >= 1.0),
-    status TEXT NOT NULL DEFAULT 'SCHEDULED' CHECK(status IN ('SCHEDULED', 'IN_PLAY', 'FINISHED', 'POSTPONED')),
-    FOREIGN KEY (home_team_id) REFERENCES teams (team_id),
-    FOREIGN KEY (away_team_id) REFERENCES teams (team_id)
+-- ---------------------------------------------------------------------------
+-- fixtures: every match of last season (from fixtures.csv)
+-- "home" / "away" are kept only because that is how the source data is
+-- recorded. The prediction ignores home advantage and treats every match the
+-- same; it only needs each team's goals and xG for and against.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS fixtures (
+    fixture_id INTEGER PRIMARY KEY,               -- id from the CSV
+    match_date TEXT    NOT NULL,                  -- 'YYYY-MM-DD'
+    home_team  TEXT    NOT NULL REFERENCES teams (name),
+    away_team  TEXT    NOT NULL REFERENCES teams (name),
+    home_goals INTEGER NOT NULL CHECK (home_goals >= 0),
+    away_goals INTEGER NOT NULL CHECK (away_goals >= 0),
+    home_xg    REAL    NOT NULL,
+    away_xg    REAL    NOT NULL
 );
 
--- Team form metrics and defensive/offensive stats
-CREATE TABLE team_form (
-    form_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    team_id INTEGER NOT NULL UNIQUE,
-    last_5 TEXT NOT NULL,                -- e.g., 'W-W-D-W-L'
-    goals_scored INTEGER NOT NULL DEFAULT 0 CHECK(goals_scored >= 0),
-    goals_conceded INTEGER NOT NULL DEFAULT 0 CHECK(goals_conceded >= 0),
-    clean_sheets INTEGER NOT NULL DEFAULT 0 CHECK(clean_sheets >= 0),
-    FOREIGN KEY (team_id) REFERENCES teams (team_id)
+-- ---------------------------------------------------------------------------
+-- change_requests: the "single checked door" (Module 12 / 15)
+-- The agent may only FILE a request here. Nothing in teams changes until a
+-- staff member approves it with database.approve_request().
+-- Starts empty.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS change_requests (
+    number     INTEGER PRIMARY KEY AUTOINCREMENT,
+    team_name  TEXT    NOT NULL REFERENCES teams (name),
+    new_note   TEXT    NOT NULL,
+    status     TEXT    NOT NULL DEFAULT 'waiting'
+               CHECK (status IN ('waiting', 'approved', 'rejected')),
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
-
--- The Single Checked Door: Wagers staged by SAMANTHA awaiting staff approval
-CREATE TABLE change_requests (
-    request_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_name TEXT NOT NULL,
-    fixture_id INTEGER NOT NULL,
-    selection TEXT NOT NULL CHECK(selection IN ('HOME_WIN', 'DRAW', 'AWAY_WIN')),
-    stake REAL NOT NULL CHECK(stake > 0),
-    potential_return REAL NOT NULL CHECK(potential_return > 0),
-    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (fixture_id) REFERENCES fixtures (fixture_id)
-);
-
--- -----------------------------------------------------------------------------
--- 3. Starter Seed Data
--- -----------------------------------------------------------------------------
-
--- Insert Teams
-INSERT INTO teams (team_id, name, short_code, stadium) VALUES
-    (1, 'Arsenal', 'ARS', 'Emirates Stadium'),
-    (2, 'Chelsea', 'CHE', 'Stamford Bridge'),
-    (3, 'Liverpool', 'LIV', 'Anfield'),
-    (4, 'Manchester City', 'MCI', 'Etihad Stadium'),
-    (5, 'Tottenham Hotspur', 'TOT', 'Tottenham Hotspur Stadium');
-
--- Insert Team Form
-INSERT INTO team_form (team_id, last_5, goals_scored, goals_conceded, clean_sheets) VALUES
-    (1, 'W-W-D-W-L', 24, 9, 5),   -- Arsenal
-    (2, 'W-D-W-L-D', 18, 14, 3),  -- Chelsea
-    (3, 'W-W-W-W-D', 27, 8, 6),   -- Liverpool
-    (4, 'L-L-W-W-L', 22, 16, 2),  -- Manchester City
-    (5, 'L-W-L-W-D', 19, 15, 3);  -- Tottenham
-
--- Insert Upcoming Fixtures
-INSERT INTO fixtures (fixture_id, gameweek, home_team_id, away_team_id, kickoff_date, home_odds, draw_odds, away_odds, status) VALUES
-    (101, 13, 1, 2, '2026-11-28 17:30', 1.85, 3.60, 4.20, 'SCHEDULED'), -- Arsenal vs Chelsea
-    (102, 13, 3, 4, '2026-11-29 16:30', 2.10, 3.50, 3.30, 'SCHEDULED'), -- Liverpool vs Man City
-    (103, 13, 5, 1, '2026-12-05 12:30', 3.40, 3.50, 2.05, 'SCHEDULED'); -- Tottenham vs Arsenal
-
--- Insert Initial Seed Change Request (for testing Week 15 Staff review tab)
-INSERT INTO change_requests (request_id, user_name, fixture_id, selection, stake, potential_return, status) VALUES
-    (1, 'Alex Miller', 101, 'HOME_WIN', 25.00, 46.25, 'pending');
