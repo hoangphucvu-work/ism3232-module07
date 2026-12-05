@@ -36,7 +36,7 @@ expected goals (`fixtures.csv`). No live data feeds or APIs are used.
 * Difference D = A − B is normal with Var(D) = Var(A) + Var(B) (independent teams).
 * Cutoffs ±0.5: above +0.5 favors Team A, below −0.5 favors Team B, in between is a
   draw; directions reversed for goals conceded and xGA (fewer is better).
-* Per-metric percentages are not rounded; final probabilities are rounded to 2 decimals.
+* Every displayed probability is a percentage rounded to 2 decimals; calculations use unrounded values.
 * Input is two team names (Team A, Team B, in typed order, no home/away) and the
   agent runs the prediction immediately without asking questions.
 
@@ -44,6 +44,10 @@ expected goals (`fixtures.csv`). No live data feeds or APIs are used.
 * `predict_match(team_a, team_b)` - *"Arsenal vs Chelsea?"*
 * `get_team_stats(team_name)` - *"How did Liverpool do last season?"*
 * `list_teams()` - *"Which teams do you have?"*
+* `rank_teams(stat, order, limit, total)` - *"What are the five teams with the most goals conceded?"*
+* `compare_stats(stat, other_stat, team_name, direction, total)` - *"How many goals did Arsenal concede compared to their xGA?"*
+* `compare_teams(teams, stat, total)` - *"Arsenal vs Chelsea goals conceded."*
+* `best_team(teams)` - *"Who is the best team?"*
 * `check_request(number)` - *"Check request 1."*
 
 ## Change tool

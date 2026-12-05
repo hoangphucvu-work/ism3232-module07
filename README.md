@@ -4,8 +4,8 @@
 
 SAMANTHAA (*Stop Asking Me, Ask New Tech Help AI Assistant*) is a chat agent that
 predicts **Team A win / Draw / Team B win** probabilities for two English Premier
-League clubs. This is a **proof of concept**: it uses only two CSV files from last
-season (20 clubs, 380 matches). There are no live APIs and no network calls.
+League clubs. This is a **proof of concept**: it uses only two CSV files from the
+2025-26 season (20 clubs, 380 matches). There are no live APIs and no network calls.
 
 ## Quick start
 
@@ -25,9 +25,9 @@ Example chat:
 
 ```
 You: Arsenal vs Chelsea
-SAMANTHAA: Arsenal (Team A) vs Chelsea (Team B) - last season's data, 38 and 38 matches, cutoff ±0.5, home advantage ignored.
-Per-metric breakdown (unrounded):
-- Goals scored (weight 30%): ... -> Arsenal win 46.23082217996102%, Draw 23.078644163349637%, Chelsea win 30.690533656689347%
+SAMANTHAA: Arsenal (Team A) vs Chelsea (Team B) - 2025-26 season data, 38 and 38 matches, cutoff ±0.5, home advantage ignored.
+Per-metric breakdown:
+- Goals scored (weight 30%): ... -> Arsenal win 46.23%, Draw 23.08%, Chelsea win 30.69%
 ...
 FINAL: Arsenal win 49.55% | Draw 26.46% | Chelsea win 23.98%
 These probabilities are estimates, not guarantees.
@@ -36,6 +36,30 @@ These probabilities are estimates, not guarantees.
 Other things to try: `Spurs v Man City`, `Liverpool` (one team's stats), `list teams`,
 `note Arsenal: Saka is fit` (files a staff request), `check request 1`,
 `Should I bet on Arsenal?` (handed off to a human).
+
+### Team stats questions
+
+Stats are shown **per 90** (per match) by default; add "total" for season totals.
+Percentages (win, draw and loss rates) use 2 decimals; every other number uses 3.
+
+| Ask | What you get |
+|---|---|
+| `How many goals did Arsenal concede compared to their xGA?` | One team, two stats, and the difference |
+| `What are the five teams with the most goals conceded?` | A ranking (top 5 if no number is given) |
+| `What teams scored more goals per match than their xG?` | Every team where one stat beats the other, biggest gap first |
+| `Arsenal vs Chelsea goals conceded` | Named teams side by side (a stat in the message means stats, not a prediction; start with "predict" to force a prediction) |
+| `Is Arsenal better than Chelsea?` | The team more likely to win, from the prediction |
+| `Who is the best team?` | Top 3 attack, defence and net rating |
+| `top 10 best defence`, `Liverpool totals`, `most draws in total` | Rankings, totals |
+
+Stats available: points, wins, draws, losses, goals scored, goals conceded, xG,
+xGA, goal difference, goals minus xG, and attack, defence and net ratings.
+
+* **Ratings** use the project weights: attack = 60% goals scored + 40% xG per 90,
+  defence = 60% goals conceded + 40% xGA per 90 (lower is better), net = attack − defence.
+* **Ties** share a rank (`5=`) and the next rank is skipped (two teams 5= → next is 7th).
+  Ties are judged on the number shown, and teams tied at the cutoff are all shown.
+* Shots, possession, player stats and home/away splits are not in the data.
 
 ## Streamlit web app (Module 15)
 
@@ -46,7 +70,7 @@ streamlit run app.py
 
 * **Chat tab** - the same `SupportChatbot`, tools and guardrails as `main.py`
   (betting handoff, checked tools, EPL-only scope). Predictions show the
-  unrounded per-metric breakdown and the final Team A win / Draw / Team B win line.
+  per-metric breakdown and the final Team A win / Draw / Team B win line.
   The chat history lives in `st.session_state`, so it survives Streamlit reruns.
 * **Sidebar toggle "Try Ollama"** - off by default (offline keyword model). When on,
   Ollama is asked first and the keyword model answers automatically if Ollama is not
@@ -89,7 +113,7 @@ Optional: `SAMANTHAA_DB=/path/to/other.db streamlit run app.py` uses a different
 | Team stats | Overall per-match (per 90) mean and **population** variance; home advantage ignored |
 | Comparison | Difference D = A − B is normal with mean μA − μB and Var(D) = Var(A) + Var(B) (independent teams) |
 | Cutoffs | D > +0.5 → Team A, −0.5…+0.5 → Draw, D < −0.5 → Team B (reversed for conceded goals and xGA) |
-| Rounding | Per-metric percentages are not rounded; only the final three numbers are rounded to 2 decimals |
+| Rounding | Displayed percentages use 2 decimals and every other number 3 decimals; the math uses unrounded values |
 | Input | Two team names (Team A, Team B, in the order typed). Case-insensitive, with common nicknames (Spurs, Wolves, Man Utd…) |
 
 The ±0.5 cutoff was chosen by back-testing on all 380 matches (lowest log loss,
@@ -103,7 +127,8 @@ samanthaa/
 ├── app_helpers.py     # plain-Python helpers for app.py (tested without Streamlit)
 ├── main.py            # terminal chat loop (python main.py)
 ├── agent.py           # SupportChatbot: rules first, model decides, toolbox checks
-├── tools.py           # SamanthaaTools: 5 tools + run(), the single checked door
+├── tools.py           # SamanthaaTools: 9 tools + run(), the single checked door
+├── team_stats.py      # per-90 stats, rankings, comparisons and ratings
 ├── predict_match.py   # the prediction calculator (also a command-line script)
 ├── team_names.py      # case-insensitive names and nicknames -> exact club names
 ├── database.py        # SQLite layer: loads the CSVs, ? placeholders, change requests
@@ -127,7 +152,11 @@ time you run the app; delete it any time to rebuild from scratch.
 | Tool | Type | What it does |
 |---|---|---|
 | `predict_match(team_a, team_b)` | lookup | Runs the prediction and returns the breakdown and final numbers |
-| `get_team_stats(team_name)` | lookup | Final standings plus per-match goals, xG and xGA |
+| `get_team_stats(team_name, total)` | lookup | One team's rates and per-90 stats (season totals if asked) |
+| `rank_teams(stat, order, limit, total)` | lookup | Top N teams on a stat (default 5, ties at the cutoff shown) |
+| `compare_stats(stat, other_stat, team_name, direction, total)` | lookup | Two stats for one team, or every team where one beats the other |
+| `compare_teams(teams, stat, total)` | lookup | Named teams side by side on a stat or their main stats |
+| `best_team(teams)` | lookup | Better of two teams (more likely to win), or attack/defence/net rankings |
 | `list_teams()` | lookup | Lists the 20 clubs in the data |
 | `request_team_note(team_name, note)` | change | Files a *waiting* request; the team only changes after staff approve it |
 | `check_request(number)` | lookup | Shows whether a request is waiting, approved or rejected |

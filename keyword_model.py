@@ -9,13 +9,60 @@
 
 import re
 
+from settings import (
+    DEFAULT_TABLE_LIMIT,
+    SUPPORTED_STATS_TEXT,
+    UNSUPPORTED_STAT_WORDS,
+)
 from team_names import find_teams_in_text
+from team_stats import find_stats_in_text
 
 HELP_TEXT = (
     "Hi, I'm SAMANTHAA, your Premier League match-prediction assistant. "
     "Type two teams like 'Arsenal vs Chelsea' for a prediction, one team like "
-    "'Liverpool' for its stats, 'list teams', 'note Arsenal: Saka is fit' to "
-    "ask staff to add a note, or 'check request 1'."
+    "'Liverpool' for its stats, 'top 5 most goals conceded', 'Arsenal goals "
+    "conceded vs xGA', 'teams that scored more goals than their xG', 'who is "
+    "the best team?', 'list teams', 'note Arsenal: Saka is fit' to ask staff "
+    "to add a note, or 'check request 1'."
+)
+
+# Word groups used to read stats questions.
+BEST_WORDS = {"best", "strongest", "better", "stronger"}
+WORST_WORDS = {"worst", "weakest", "worse", "weaker"}
+FEWEST_WORDS = {"fewest", "least", "lowest", "bottom", "fewer", "less", "lower"}
+MORE_WORDS = {
+    "more",
+    "higher",
+    "greater",
+    "over",
+    "above",
+    "outperformed",
+    "outscored",
+    "exceeded",
+}
+TOTAL_WORDS = {"total", "totals", "overall total"}
+RATINGS = {"attack_rating", "defence_rating", "net_rating"}
+NUMBER_WORDS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "fifteen": 15,
+    "twenty": 20,
+}
+# "top 10", "best three", "5 teams", "five clubs" (but never the 90 in "per 90")
+LIMIT = re.compile(
+    r"\b(?:top|bottom|best|worst|first|last)\s+(\d+|[a-z]+)\b"
+    r"|\b(\d+|[a-z]+)\s+(?:teams|clubs|sides)\b",
+    re.IGNORECASE,
 )
 
 # "Arsenal vs Chelsea", "Arsenal v Chelsea", "Arsenal versus Chelsea", ...
@@ -54,19 +101,102 @@ class KeywordModel:
         if request and ("check" in words or "status" in words):
             return self.tool("check_request", number=request.group(1))
 
+        teams = find_teams_in_text(text, self.team_names)
+        stats = find_stats_in_text(text)
+        total = bool(words & TOTAL_WORDS)
+
+        # "predict ..." always means a match prediction.
+        if "predict" in words or "prediction" in words:
+            pair = self.find_pair(text)
+            if pair:
+                return self.tool("predict_match", team_a=pair[0], team_b=pair[1])
+
+        # Stats that are not in the data (shots, possession, home/away...).
+        if words & set(UNSUPPORTED_STAT_WORDS) and (stats or len(teams) < 2):
+            return {"text": SUPPORTED_STATS_TEXT}
+
+        if stats:
+            return self.stats_decision(text, words, stats, teams, total)
+
         if "list" in words and ("teams" in words or "clubs" in words):
             return self.tool("list_teams")
+
+        # "Who is the best team?", "Is Arsenal better than Chelsea?"
+        if words & BEST_WORDS and (len(teams) != 1):
+            return self.tool("best_team", teams=", ".join(teams))
 
         pair = self.find_pair(text)
         if pair:
             return self.tool("predict_match", team_a=pair[0], team_b=pair[1])
 
-        teams = find_teams_in_text(text, self.team_names)
         if len(teams) == 1:
-            return self.tool("get_team_stats", team_name=teams[0])
+            return self.tool("get_team_stats", team_name=teams[0], total=total)
 
         # Greetings ("hello") and anything else get the same friendly help text.
         return {"text": HELP_TEXT}
+
+    def stats_decision(self, text, words, stats, teams, total):
+        """Pick a stats tool for a message that names at least one stat."""
+        if len(teams) >= 2:  # "Arsenal vs Chelsea goals conceded"
+            return self.tool(
+                "compare_teams", teams=", ".join(teams), stat=stats[0], total=total
+            )
+        if len(teams) == 1:
+            if len(stats) >= 2:  # "Arsenal goals conceded vs xGA"
+                return self.tool(
+                    "compare_stats",
+                    stat=stats[0],
+                    other_stat=stats[1],
+                    team_name=teams[0],
+                    total=total,
+                )
+            return self.tool(
+                "compare_teams", teams=teams[0], stat=stats[0], total=total
+            )
+
+        order = self.order_word(words)
+        if len(stats) >= 2:
+            if set(stats) <= RATINGS and order in ("best", "worst"):
+                return self.tool("best_team", teams="")  # "best attack and defence"
+            direction = ""
+            if words & MORE_WORDS:
+                direction = "more"
+            elif words & FEWEST_WORDS:
+                direction = "fewer"
+            return self.tool(
+                "compare_stats",
+                stat=stats[0],
+                other_stat=stats[1],
+                direction=direction,
+                total=total,
+            )
+        return self.tool(
+            "rank_teams",
+            stat=stats[0],
+            order=order,
+            limit=self.find_limit(text),
+            total=total,
+        )
+
+    def order_word(self, words):
+        """most / fewest / best / worst, from the words the user typed."""
+        if words & BEST_WORDS:
+            return "best"
+        if words & WORST_WORDS:
+            return "worst"
+        if words & FEWEST_WORDS:
+            return "fewest"
+        return "most"
+
+    def find_limit(self, text):
+        """The number of teams asked for ("top 10", "five teams"), else the default."""
+        cleaned = re.sub(r"(per\s*90|/\s*90)", " ", text, flags=re.IGNORECASE)
+        for match in LIMIT.finditer(cleaned):
+            word = (match.group(1) or match.group(2)).lower()
+            number = int(word) if word.isdigit() else NUMBER_WORDS.get(word)
+            if number:
+                return min(number, len(self.team_names))
+        return DEFAULT_TABLE_LIMIT
 
     def find_pair(self, text):
         """Return (team_a, team_b) in typed order, or None if there are not two.

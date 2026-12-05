@@ -10,7 +10,7 @@ def said(text):
     return [{"role": "user", "content": text}]
 
 
-def test_tool_list_has_five_tools(tools):
+def test_tool_list_has_nine_tools(tools):
     names = [tool.__name__ for tool in tools.tool_list()]
     assert names == [
         "predict_match",
@@ -18,6 +18,10 @@ def test_tool_list_has_five_tools(tools):
         "list_teams",
         "request_team_note",
         "check_request",
+        "rank_teams",
+        "compare_stats",
+        "compare_teams",
+        "best_team",
     ]
 
 
@@ -57,7 +61,7 @@ def test_non_epl_team_gets_helpful_error(tools):
         {"team_a": "Real Madrid", "team_b": "Barcelona"},
         said("Real Madrid vs Barcelona"),
     )
-    assert "only covers last season's 20 English Premier League clubs" in reply
+    assert "only covers the 2025-26 English Premier League season's 20 clubs" in reply
     assert "Arsenal" in reply  # lists the known teams to help the user
 
 
@@ -77,8 +81,21 @@ def test_missing_argument_is_reported(tools):
 
 def test_get_team_stats(tools):
     reply = tools.run("get_team_stats", {"team_name": "arsenal"}, said("arsenal stats"))
-    assert "Arsenal last season: 38 played, 26 won" in reply
-    assert "85 points" in reply
+    # Per 90 by default: rates are 2-decimal %, other numbers 3 decimals.
+    assert "Arsenal in the 2025-26 season (per 90): 38 played." in reply
+    assert "Points per game 2.237, Win rate 68.42%" in reply
+    assert "Goals conceded per 90 0.711" in reply
+
+
+def test_get_team_stats_totals_only_when_asked(tools):
+    reply = tools.run(
+        "get_team_stats",
+        {"team_name": "Arsenal", "total": True},
+        said("Arsenal totals"),
+    )
+    assert "Points 85, Wins 26, Draws 7, Losses 5" in reply
+    assert "xGA 33.134" in reply
+    assert "per 90" not in reply
 
 
 def test_list_teams(tools):
@@ -132,3 +149,82 @@ def test_check_request_bad_and_missing_numbers(tools):
 
 def test_unknown_tool_is_blocked(tools):
     assert tools.run("place_bet", {}, []) == "There is no tool named place_bet."
+
+
+# ---------------------------------------------------------------- stats tools
+
+
+def test_rank_teams_defaults_to_top_five_per_90(tools):
+    reply = tools.run(
+        "rank_teams",
+        {"stat": "goals conceded", "order": "most"},
+        said("teams with the most goals conceded"),
+    )
+    assert "| 1 | Burnley | 1.974 |" in reply
+    assert "| 5 | Leeds | 1.474 |" in reply
+    assert "Want more? Try 'top 10 most goals conceded'." in reply
+
+
+def test_rank_teams_rejects_bad_arguments(tools):
+    history = said("top teams")
+    assert "I don't have 'shots'" in tools.run("rank_teams", {"stat": "shots"}, history)
+    assert "limit must be" in tools.run(
+        "rank_teams", {"stat": "points", "limit": 0}, history
+    )
+    assert "order must be" in tools.run(
+        "rank_teams", {"stat": "points", "order": "sideways"}, history
+    )
+
+
+def test_compare_stats_one_team(tools):
+    reply = tools.run(
+        "compare_stats",
+        {"stat": "goals_against", "other_stat": "xga", "team_name": "Arsenal"},
+        said("Arsenal goals conceded vs xGA"),
+    )
+    assert "Goals conceded per 90 0.711 vs xGA/90 0.872" in reply
+    assert "-0.161" in reply
+
+
+def test_compare_stats_guardrails(tools):
+    history = said("Arsenal goals vs xG")
+    # The model may not add a team the user never named.
+    assert "has not named Chelsea" in tools.run(
+        "compare_stats",
+        {"stat": "goals_for", "other_stat": "xg", "team_name": "Chelsea"},
+        history,
+    )
+    assert "same stat" in tools.run(
+        "compare_stats", {"stat": "xg", "other_stat": "xG"}, history
+    )
+    assert "measured differently" in tools.run(
+        "compare_stats", {"stat": "won", "other_stat": "goals_for"}, history
+    )
+
+
+def test_compare_teams_requires_named_teams(tools):
+    reply = tools.run(
+        "compare_teams",
+        {"teams": "Arsenal, Chelsea", "stat": "goals_against"},
+        said("Arsenal vs Chelsea goals conceded"),
+    )
+    assert "Better goals conceded per 90: Arsenal (lower is better)." in reply
+    assert "has not named Liverpool" in tools.run(
+        "compare_teams", {"teams": "Arsenal, Liverpool"}, said("Arsenal stats")
+    )
+
+
+def test_best_team_of_two_uses_the_prediction(tools):
+    reply = tools.run(
+        "best_team",
+        {"teams": "Chelsea, Arsenal"},
+        said("Is Chelsea better than Arsenal?"),
+    )
+    assert reply.startswith("Arsenal are the better team")
+    assert "FINAL: Chelsea win 23.98% | Draw 26.46% | Arsenal win 49.55%" in reply
+
+
+def test_best_team_overall_shows_top_three_tables(tools):
+    reply = tools.run("best_team", {}, said("who is the best team?"))
+    assert reply.count("| 3 |") == 3  # attack, defence and net rating tables
+    assert "Best team overall (highest net rating): Arsenal." in reply

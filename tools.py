@@ -11,13 +11,22 @@
 # reads each method's name, docstring and arguments to describe the tool to the
 # model, so these docstrings are part of the program, not just comments.
 
+
 import database
 import predict_match
+import team_stats
+from settings import (
+    BEST_TEAM_LIMIT,
+    DEFAULT_TABLE_LIMIT,
+    MAX_TABLE_LIMIT,
+    SEASON,
+    STATS,
+)
 from team_names import find_teams_in_text, resolve_team_name
 
-# Reply used whenever a team is not in last season's data.
+# Reply used whenever a team is not in the 2025-26 season data.
 EPL_ONLY = (
-    "Sorry, my data only covers last season's 20 English Premier League clubs, "
+    f"Sorry, my data only covers the {SEASON} English Premier League season's 20 clubs, "
     "and I could not find '{name}'. Known teams: {known}."
 )
 
@@ -37,6 +46,10 @@ class SamanthaaTools:
             self.list_teams,
             self.request_team_note,
             self.check_request,
+            self.rank_teams,
+            self.compare_stats,
+            self.compare_teams,
+            self.best_team,
         ]
 
     # ------------------------------------------------------------------
@@ -53,29 +66,21 @@ class SamanthaaTools:
         result = predict_match.predict_from_db(self.db_file, team_a, team_b)
         return predict_match.format_prediction(result)
 
-    def get_team_stats(self, team_name):
-        """Show one EPL team's final standings and per-match stats from last season.
+    def get_team_stats(self, team_name: str, total: bool | None = None):
+        """Show one EPL team's 2025-26 stats, per 90 unless totals are asked for.
 
         Args:
             team_name: The team name, like Liverpool.
+            total: True only if the user asks for season totals.
         """
         team = database.find_team(self.db_file, team_name)
-        played = team["played"]
-        text = (
-            f"{team['name']} last season: {played} played, {team['won']} won, "
-            f"{team['drawn']} drawn, {team['lost']} lost, {team['points']} points. "
-            f"Goals {team['goals_for']} scored and {team['goals_against']} conceded "
-            f"({team['goals_for'] / played:.2f} and "
-            f"{team['goals_against'] / played:.2f} per match). "
-            f"xG {team['xg']:.2f} and xGA {team['xga']:.2f} "
-            f"({team['xg'] / played:.2f} and {team['xga'] / played:.2f} per match)."
-        )
+        text = team_stats.team_profile(team, bool(total))
         if team["analyst_note"]:
             text += f" Analyst note: {team['analyst_note']}"
         return text
 
     def list_teams(self):
-        """List the 20 English Premier League teams in last season's data."""
+        """List the 20 English Premier League teams in the 2025-26 season data."""
         names = database.team_names(self.db_file)
         return f"I have data for {len(names)} teams: {', '.join(names)}."
 
@@ -111,6 +116,97 @@ class SamanthaaTools:
             return f"Request {number} for {team} is waiting for staff."
         return f"Request {number} for {team} was {request['status']}."
 
+    def rank_teams(
+        self,
+        stat: str,
+        order: str | None = None,
+        limit: int | None = None,
+        total: bool | None = None,
+    ):
+        """Rank all 20 teams on one stat and show the top of the table.
+
+        Args:
+            stat: One of points, won, drawn, lost, goals_for, goals_against, xg,
+                xga, goal_difference, goals_minus_xg, attack_rating,
+                defence_rating, net_rating.
+            order: most, fewest, best or worst. Use best/worst for 'best defence'.
+            limit: How many teams to show. Use 5 if the user gave no number.
+            total: True only if the user asks for season totals.
+        """
+        teams = database.all_teams(self.db_file)
+        return team_stats.ranking_text(
+            teams, stat, order or "most", limit or DEFAULT_TABLE_LIMIT, bool(total)
+        )
+
+    def compare_stats(
+        self,
+        stat: str,
+        other_stat: str,
+        team_name: str | None = None,
+        direction: str | None = None,
+        total: bool | None = None,
+    ):
+        """Compare two stats, like goals conceded vs xGA, for one team or all teams.
+
+        Args:
+            stat: The first stat, like goals_against or goals_for.
+            other_stat: The stat to compare it with, like xga or xg.
+            team_name: One team, like Arsenal. Leave empty for every team.
+            direction: For all teams: more (stat above other_stat), fewer, or
+                empty to list every team.
+            total: True only if the user asks for season totals.
+        """
+        if team_name:
+            team = database.find_team(self.db_file, team_name)
+            return team_stats.compare_one_team(team, stat, other_stat, bool(total))
+        teams = database.all_teams(self.db_file)
+        return team_stats.compare_all_teams(
+            teams, stat, other_stat, direction or "", bool(total)
+        )
+
+    def compare_teams(
+        self, teams: str, stat: str | None = None, total: bool | None = None
+    ):
+        """Show named teams side by side on one stat, or on their main stats.
+
+        Args:
+            teams: The teams the user named, separated by commas, like Arsenal, Chelsea.
+            stat: The stat to compare, like goals_against. Empty for main stats.
+            total: True only if the user asks for season totals.
+        """
+        rows = [database.find_team(self.db_file, name) for name in teams]
+        return team_stats.compare_named_teams(rows, stat or None, bool(total))
+
+    def best_team(self, teams: str | None = None):
+        """Say which team is best: of two teams, the one more likely to win;
+        of three or more (or all teams), rank attack, defence and net rating.
+
+        Args:
+            teams: The teams the user named, separated by commas. Empty for all teams.
+        """
+        teams = teams or []
+        if len(teams) == 2:
+            result = predict_match.predict_from_db(self.db_file, teams[0], teams[1])
+            final = result["final"]
+            a_win, b_win = final["a_win_pct"], final["b_win_pct"]
+            if a_win == b_win:
+                verdict = f"{teams[0]} and {teams[1]} are evenly matched."
+            else:
+                better = teams[0] if a_win > b_win else teams[1]
+                verdict = f"{better} are the better team: they are more likely to win."
+            return (
+                f"{verdict}\n"
+                f"FINAL: {teams[0]} win {a_win:.2f}% | Draw {final['draw_pct']:.2f}% | "
+                f"{teams[1]} win {b_win:.2f}%\n"
+                "These probabilities are estimates, not guarantees."
+            )
+        if teams:
+            rows = [database.find_team(self.db_file, name) for name in teams]
+            return team_stats.rating_tables(rows, len(rows))
+        rows = database.all_teams(self.db_file)
+        text = team_stats.rating_tables(rows, BEST_TEAM_LIMIT)
+        return f"Top {BEST_TEAM_LIMIT}, {SEASON} season:\n\n{text}"
+
     # ------------------------------------------------------------------
     # The single checked door
     # ------------------------------------------------------------------
@@ -143,7 +239,95 @@ class SamanthaaTools:
             team = self.check_team(arguments, "team_name", history)
             if team["error"]:
                 return team["error"]
-            return self.get_team_stats(team["name"])
+            return self.get_team_stats(team["name"], self.flag(arguments, "total"))
+
+        if name == "rank_teams":
+            stat = self.check_stat(arguments, "stat")
+            if stat["error"]:
+                return stat["error"]
+            order = self.clean(arguments, "order").lower() or "most"
+            order = {
+                "highest": "most",
+                "top": "most",
+                "least": "fewest",
+                "lowest": "fewest",
+            }.get(order, order)
+            if order not in ("most", "fewest", "best", "worst"):
+                return "order must be most, fewest, best or worst."
+            limit = self.clean(arguments, "limit") or str(DEFAULT_TABLE_LIMIT)
+            if not limit.isdigit() or not 1 <= int(limit) <= MAX_TABLE_LIMIT:
+                return f"limit must be a whole number from 1 to {MAX_TABLE_LIMIT}."
+            return self.rank_teams(
+                stat["name"], order, int(limit), self.flag(arguments, "total")
+            )
+
+        if name == "compare_stats":
+            stat = self.check_stat(arguments, "stat")
+            if stat["error"]:
+                return stat["error"]
+            other = self.check_stat(arguments, "other_stat")
+            if other["error"]:
+                return other["error"]
+            if stat["name"] == other["name"]:
+                return (
+                    "Those are the same stat. Ask the user which two stats to compare."
+                )
+            if not team_stats.compatible(stat["name"], other["name"]):
+                return (
+                    f"{STATS[stat['name']]['phrase']} and "
+                    f"{STATS[other['name']]['phrase']} are measured differently, "
+                    "so they cannot be compared directly."
+                )
+            team_name = ""
+            if self.clean(arguments, "team_name"):
+                team = self.check_team(arguments, "team_name", history)
+                if team["error"]:
+                    return team["error"]
+                team_name = team["name"]
+            direction = self.clean(arguments, "direction").lower()
+            direction = {
+                "higher": "more",
+                "above": "more",
+                "over": "more",
+                "less": "fewer",
+                "lower": "fewer",
+                "below": "fewer",
+                "under": "fewer",
+                "all": "",
+            }.get(direction, direction)
+            if direction not in ("", "more", "fewer"):
+                return "direction must be more, fewer or empty."
+            return self.compare_stats(
+                stat["name"],
+                other["name"],
+                team_name,
+                direction,
+                self.flag(arguments, "total"),
+            )
+
+        if name == "compare_teams":
+            teams = self.check_team_list(arguments, history)
+            if teams["error"]:
+                return teams["error"]
+            if not teams["names"]:
+                return "Ask the user which teams to compare."
+            stat_name = ""
+            if self.clean(arguments, "stat"):
+                stat = self.check_stat(arguments, "stat")
+                if stat["error"]:
+                    return stat["error"]
+                stat_name = stat["name"]
+            return self.compare_teams(
+                teams["names"], stat_name, self.flag(arguments, "total")
+            )
+
+        if name == "best_team":
+            teams = self.check_team_list(arguments, history)
+            if teams["error"]:
+                return teams["error"]
+            if len(teams["names"]) == 1:
+                return self.get_team_stats(teams["names"][0])
+            return self.best_team(teams["names"])
 
         if name == "list_teams":
             return self.list_teams()
@@ -201,6 +385,44 @@ class SamanthaaTools:
             "name": None,
             "error": f"The user has not named {name}. Ask them which teams they mean.",
         }
+
+    def check_stat(self, arguments, key):
+        """Resolve one stat argument to a stat key, or explain what is available."""
+        typed = self.clean(arguments, key)
+        if typed == "":
+            return {"name": None, "error": f"The {key} argument is missing."}
+        stat = team_stats.resolve_stat(typed)
+        if stat is None:
+            return {"name": None, "error": team_stats.unknown_stat_message(typed)}
+        return {"name": stat, "error": ""}
+
+    def check_team_list(self, arguments, history):
+        """Resolve a comma-separated (or list) 'teams' argument, checking each team.
+
+        Returns {"names": [exact names, in order, no repeats], "error": ""}.
+        """
+        raw = arguments.get("teams", "")
+        if isinstance(raw, (list, tuple)):
+            typed = [str(item) for item in raw]
+        else:
+            typed = str(raw or "").replace(" and ", ",").replace(" vs ", ",").split(",")
+        names = []
+        for item in typed:
+            if item.strip() == "":
+                continue
+            team = self.check_team({"team": item}, "team", history)
+            if team["error"]:
+                return {"names": [], "error": team["error"]}
+            if team["name"] not in names:
+                names.append(team["name"])
+        return {"names": names, "error": ""}
+
+    def flag(self, arguments, key):
+        """Read a True/False argument the model may send as a bool or as text."""
+        value = arguments.get(key, False)
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "yes", "1", "total", "totals")
+        return bool(value)
 
     def clean(self, arguments, key):
         """Return one argument as stripped text, or '' if it is missing."""

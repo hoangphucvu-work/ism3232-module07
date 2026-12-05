@@ -158,3 +158,26 @@ def test_find_teams_keeps_typed_order():
         "Arsenal",
     ]
     assert find_teams_in_text("nothing here", TEAMS) == []
+
+
+def test_every_displayed_percentage_has_two_decimals(db_file):
+    import re
+
+    text = predict_match.format_prediction(
+        predict_match.predict_from_db(db_file, "Arsenal", "Chelsea")
+    )
+    # Every "NN.NN%" style number, except the integer metric weights (30%, 20%).
+    percents = re.findall(r"(\d+(?:\.\d+)?)%", text)
+    decimals = [p for p in percents if "." in p]
+    assert decimals and all(len(p.split(".")[1]) == 2 for p in decimals)
+    assert "Arsenal win 46.23%, Draw 23.08%, Chelsea win 30.69%" in text
+
+
+def test_breakdown_rounds_averages_and_hides_variance(db_file):
+    text = predict_match.format_prediction(
+        predict_match.predict_from_db(db_file, "Arsenal", "Chelsea")
+    )
+    assert (
+        "Arsenal avg 1.868 | Chelsea avg 1.526 | difference mean 0.342 sd 1.669" in text
+    )
+    assert "var" not in text

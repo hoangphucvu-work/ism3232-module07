@@ -132,7 +132,7 @@ def test_keyword_model_unknown_team_gets_helpful_error(db_file, tools):
 
 def test_keyword_model_other_tools(db_file, tools):
     bot = keyword_bot(db_file, tools)
-    assert "Liverpool last season" in bot.respond("Liverpool")
+    assert "Liverpool in the 2025-26 season" in bot.respond("Liverpool")
     assert "20 teams" in bot.respond("list teams")
     assert "Request 1 was sent to staff" in bot.respond("note Arsenal: Saka is fit")
     assert "waiting for staff" in bot.respond("check request 1")
@@ -157,3 +157,44 @@ def test_build_chatbot_offline(tmp_path):
     assert isinstance(bot.model, KeywordModel)
     assert "Arsenal (Team A) vs Chelsea (Team B)" in bot.respond("Arsenal v Chelsea")
     assert bot.count_user_messages() == 1
+
+
+# ---------------------------------------------------------------- stats questions
+
+
+def test_keyword_model_answers_stats_questions(db_file, tools):
+    bot = keyword_bot(db_file, tools)
+    reply = bot.respond("How many goals did Arsenal conceded compared to their xGA")
+    assert "Goals conceded per 90 0.711 vs xGA/90 0.872" in reply
+    reply = bot.respond("what are the five teams with the most goals conceded")
+    assert "top 5" in reply and "| 1 | Burnley | 1.974 |" in reply
+    reply = bot.respond(
+        "What teams scored more goals per match compared to their xG per match"
+    )
+    assert "| Tottenham | 1.263 | 1.231 | +0.032 |" in reply
+
+
+def test_keyword_model_stat_beats_prediction_unless_predict(db_file, tools):
+    bot = keyword_bot(db_file, tools)
+    assert "Better goals conceded per 90: Arsenal" in bot.respond(
+        "Arsenal vs Chelsea goals conceded"
+    )
+    assert "FINAL:" in bot.respond("predict Arsenal vs Chelsea goals")
+    assert "FINAL:" in bot.respond("Arsenal vs Chelsea")
+
+
+def test_keyword_model_best_team_and_unsupported_stats(db_file, tools):
+    bot = keyword_bot(db_file, tools)
+    assert "Arsenal are the better team" in bot.respond(
+        "Is Arsenal better than Chelsea?"
+    )
+    assert "Best team overall" in bot.respond("Who is the best team?")
+    assert "Shots, possession" in bot.respond("How many shots did Arsenal take?")
+
+
+def test_keyword_model_reads_totals_and_numbers(db_file, tools):
+    bot = keyword_bot(db_file, tools)
+    reply = bot.respond("top 3 teams with the most goals in total")
+    assert "(season totals)" in reply and "top 3" in reply
+    # The 90 in "per 90" is not a number of teams.
+    assert "top 5" in bot.respond("most goals per 90")

@@ -73,6 +73,13 @@ def test_to_markdown_escapes_dollars_and_keeps_lines():
     assert app_helpers.to_markdown("costs $5\nnext") == "costs \\$5  \nnext"
 
 
+def test_to_markdown_keeps_tables_intact():
+    text = "Top 2:\n| Team | Points |\n|---|---:|\n| Arsenal | 85 |\nWant more?"
+    assert app_helpers.to_markdown(text) == (
+        "Top 2:\n\n| Team | Points |\n|---|---:|\n| Arsenal | 85 |\n\nWant more?"
+    )
+
+
 # ---------------------------------------------------------------- staff flow
 
 
@@ -144,7 +151,7 @@ def test_app_chat_shows_prediction_breakdown(app_test):
     assert not app_test.exception
     text = " ".join(m.value for m in app_test.markdown)
     assert "Arsenal (Team A) vs Chelsea (Team B)" in text
-    assert "Per-metric breakdown (unrounded)" in text
+    assert "Per-metric breakdown:" in text
     assert "FINAL: Arsenal win 49.55% | Draw 26.46% | Chelsea win 23.98%" in text
 
 
@@ -165,3 +172,10 @@ def test_app_staff_tab_login_and_approve(app_test):
     assert any("Request 1 approved." in s.value for s in app_test.success)
     db_file = app_helpers.db_path()
     assert database.find_team(db_file, "Arsenal")["analyst_note"] == "Saka is fit"
+
+
+def test_app_chat_shows_stats_table(app_test):
+    app_test.chat_input[0].set_value("top 3 best defence").run()
+    assert not app_test.exception
+    text = " ".join(m.value for m in app_test.markdown)
+    assert "| 1 | Arsenal | 0.711 | 0.872 | 0.775 |" in text

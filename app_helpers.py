@@ -65,9 +65,22 @@ def to_markdown(text):
     - "$" is escaped, because Streamlit treats $...$ as a math formula.
     - Single newlines become Markdown line breaks ("two spaces + newline"),
       so the per-metric breakdown keeps one line per metric.
+    - Table lines (starting with "|") are left alone and get a blank line
+      around them, so stats tables render as real tables.
     """
-    text = str(text).replace("$", "\\$")
-    return text.replace("\n", "  \n")
+    lines = str(text).replace("$", "\\$").split("\n")
+    out = []
+    for i, line in enumerate(lines):
+        is_table = line.lstrip().startswith("|")
+        was_table = i > 0 and lines[i - 1].lstrip().startswith("|")
+        if is_table != was_table and i > 0:
+            out.append("\n\n")  # a table needs a blank line before and after it
+        elif i > 0:
+            # Inside a table rows are joined with a plain newline; elsewhere
+            # "two spaces + newline" keeps each line on its own row.
+            out.append("\n" if is_table else "  \n")
+        out.append(line)
+    return "".join(out)
 
 
 def check_passcode(typed):

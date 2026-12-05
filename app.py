@@ -25,6 +25,7 @@ from app_helpers import (
     to_markdown,
     visible_messages,
 )
+from settings import SEASON
 
 DB = db_path()
 
@@ -35,8 +36,8 @@ database.setup_database(DB)
 st.set_page_config(page_title="SAMANTHAA", page_icon="⚽")
 st.title("⚽ SAMANTHAA")
 st.caption(
-    "English Premier League match predictor - proof of concept using last "
-    "season's CSV data only (20 clubs, 380 matches)."
+    "English Premier League match predictor - proof of concept using "
+    f"{SEASON} season CSV data only (20 clubs, 380 matches)."
 )
 
 # ---------------------------------------------------------------------------
@@ -95,7 +96,7 @@ with staff_tab:
         "analyst note to a team, the chatbot can only *file* a request here. "
         "Nothing changes until a staff member approves it. Approved notes are "
         "shown with a team's stats, but they **never affect predictions**, "
-        "which use only last season's match data."
+        f"which use only {SEASON} season match data."
     )
 
     if not st.session_state.get("staff_ok", False):

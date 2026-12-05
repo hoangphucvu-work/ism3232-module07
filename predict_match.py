@@ -19,8 +19,10 @@
 #    For goals conceded and xGA the directions are REVERSED, because conceding
 #    fewer goals means a better defence.
 # 5. Final probability = 30% goals + 30% conceded + 20% xG + 20% xGA.
-#    Per-metric percentages are NEVER rounded; only the final three numbers are
-#    rounded to 2 decimals.
+#    The math always uses the unrounded per-metric percentages; only the
+#    DISPLAY rounds every percentage to 2 decimals (the nearest hundredth)
+#    and averages, means and standard deviations to 3 decimals (the nearest
+#    thousandth). Variances are used in the math but not displayed.
 #
 # Only the Python standard library is used (math, statistics), so there is
 # nothing extra to install. Run it on its own:
@@ -36,6 +38,7 @@ from settings import (
     LOWER_IS_BETTER,
     METRIC_LABELS,
     METRIC_WEIGHTS,
+    SEASON,
 )
 
 
@@ -172,20 +175,19 @@ def format_prediction(result):
     a, b = result["team_a"], result["team_b"]
     lines = [
         (
-            f"{a} (Team A) vs {b} (Team B) - last season's data, "
+            f"{a} (Team A) vs {b} (Team B) - {SEASON} season data, "
             f"{result['matches_a']} and {result['matches_b']} matches, "
             f"cutoff ±{result['cutoff']}, home advantage ignored."
         ),
-        "Per-metric breakdown (unrounded):",
+        "Per-metric breakdown:",
     ]
     for m in result["metrics"]:
         lines.append(
             f"- {m['label']} (weight {m['weight']:.0%}): "
-            f"{a} avg {m['mean_a']} var {m['var_a']} | "
-            f"{b} avg {m['mean_b']} var {m['var_b']} | "
-            f"difference mean {m['diff_mean']} sd {m['diff_sd']} -> "
-            f"{a} win {m['a_win_pct']}%, Draw {m['draw_pct']}%, "
-            f"{b} win {m['b_win_pct']}%"
+            f"{a} avg {m['mean_a']:.3f} | {b} avg {m['mean_b']:.3f} | "
+            f"difference mean {m['diff_mean']:.3f} sd {m['diff_sd']:.3f} -> "
+            f"{a} win {m['a_win_pct']:.2f}%, Draw {m['draw_pct']:.2f}%, "
+            f"{b} win {m['b_win_pct']:.2f}%"
         )
     final = result["final"]
     lines.append(

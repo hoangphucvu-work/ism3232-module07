@@ -18,7 +18,7 @@ from agent import SupportChatbot
 from fallback_model import FallbackModel
 from keyword_model import KeywordModel
 from ollama_model import OllamaModel
-from settings import DB_FILE, INSTRUCTIONS, MODEL_NAME
+from settings import DB_FILE, INSTRUCTIONS, MODEL_NAME, SEASON
 from tools import SamanthaaTools
 
 
@@ -42,7 +42,8 @@ def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     bot = build_chatbot(offline="--offline" in argv)
 
-    print("SAMANTHAA - English Premier League match predictor (last season's data).")
+    print(f"SAMANTHAA - English Premier League match predictor ({SEASON} season data).")
+
     print(
         f"Loaded {len(database.all_teams(DB_FILE))} teams and "
         f"{len(database.all_fixtures(DB_FILE))} matches."
@@ -54,7 +55,7 @@ def main(argv=None):
     while True:
         try:
             user_text = input("You: ").strip()
-        except (EOFError, KeyboardInterrupt):  # Ctrl+D / Ctrl+C ends the chat cleanly
+        except (EOFError, KeyboardInterrupt):
             print()
             break
         if user_text.lower() in {"quit", "exit"}:
