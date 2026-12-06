@@ -67,7 +67,10 @@ class SamanthaaTools:
         return predict_match.format_prediction(result)
 
     def get_team_stats(self, team_name: str, total: bool | None = None):
-        """Show one EPL team's 2025-26 stats, per 90 unless totals are asked for.
+        """Show one EPL team's general 2025-26 profile, per 90 unless totals are asked for.
+
+        Do NOT use this to compare two stats (like goals conceded vs xGA):
+        use compare_stats for that.
 
         Args:
             team_name: The team name, like Liverpool.
@@ -146,7 +149,9 @@ class SamanthaaTools:
         direction: str | None = None,
         total: bool | None = None,
     ):
-        """Compare two stats, like goals conceded vs xGA, for one team or all teams.
+        """Compare two stats for one team or all teams. Use this for questions like
+        "How many goals did Arsenal concede compared to their xGA?" or "Which
+        teams scored more goals than their xG?".
 
         Args:
             stat: The first stat, like goals_against or goals_for.
@@ -210,6 +215,35 @@ class SamanthaaTools:
     # ------------------------------------------------------------------
     # The single checked door
     # ------------------------------------------------------------------
+
+    def route(self, name, arguments, history):
+        """Correct an obvious wrong tool choice before it runs.
+
+        Small models often answer "How many goals did Arsenal concede compared
+        to their xGA?" with get_team_stats. If the customer's latest message
+        names two comparable stats, compare_stats is run instead. "How many
+        points" always gets the season total (85), not points per game.
+        Returns (tool name, arguments) - unchanged in every other case.
+        """
+        if name != "get_team_stats" or not isinstance(arguments, dict):
+            return name, arguments
+        last = ""
+        for message in reversed(history):
+            if message["role"] == "user":
+                last = message["content"]
+                break
+        stats = team_stats.find_stats_in_text(last)
+        if stats == ["points"] and "how many" in last.lower():
+            # "How many points did Arsenal get?" asks for the season total.
+            return name, dict(arguments, total=True)
+        if len(stats) >= 2 and team_stats.compatible(stats[0], stats[1]):
+            return "compare_stats", {
+                "stat": stats[0],
+                "other_stat": stats[1],
+                "team_name": arguments.get("team_name", ""),
+                "total": arguments.get("total", False),
+            }
+        return name, arguments
 
     def run(self, name, arguments, history):
         """Validate one tool request against the conversation, then run it.

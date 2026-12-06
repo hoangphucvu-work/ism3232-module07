@@ -46,11 +46,20 @@ def test_make_model_offline_and_ollama(db_file):
     assert isinstance(app_helpers.make_model(db_file, use_ollama=True), FallbackModel)
 
 
-def test_ollama_toggle_still_works_without_ollama(db_file, monkeypatch):
-    # Pretend Ollama is missing: the fallback keyword model must answer.
-    import ollama_model
+class SilentModel:
+    """Stands in for Ollama when it is off: it never answers (returns None)."""
 
-    monkeypatch.setattr(ollama_model, "chat", None)
+    def __init__(self, model_name=None):
+        self.model_name = model_name
+
+    def decide(self, instructions, history, tools):
+        return None
+
+
+def test_ollama_toggle_still_works_without_ollama(db_file, monkeypatch):
+    # Pretend Ollama is off: the fallback keyword model must answer.
+    # (No test loads the Ollama module; we swap the class app_helpers uses.)
+    monkeypatch.setattr(app_helpers, "OllamaModel", SilentModel)
     bot = app_helpers.make_chatbot(db_file, use_ollama=True)
     assert "FINAL: Arsenal win 49.55%" in bot.respond("Arsenal vs Chelsea")
 

@@ -239,8 +239,29 @@ def rank_table(teams, stat, order="most", limit=None, total=False):
     return table(headers, rows), len(rows)
 
 
+RATING_STATS = {"attack_rating", "defence_rating", "net_rating"}
+RATING_EXPLAINED = {
+    "attack_rating": "Attack rating = 60% goals scored + 40% xG per 90 (higher is better).",
+    "defence_rating": "Defence rating = 60% goals conceded + 40% xGA per 90 "
+    "(lower is better).",
+    "net_rating": "Net rating = attack rating minus defence rating (higher is better).",
+}
+
+
+def rating_order(stat, order):
+    """Ratings are described as best/worst, never most/fewest.
+
+    "most attack" / "top defence" -> best; "least attack" / "fewest" -> worst.
+    Other stats keep the order word the user chose.
+    """
+    if stat not in RATING_STATS:
+        return order
+    return "worst" if order in ("fewest", "worst") else "best"
+
+
 def ranking_text(teams, stat, order="most", limit=None, total=False):
     """Full reply for a 'top N' question, with the tie note and the 'more' hint."""
+    order = rating_order(stat, order)
     limit = limit or len(teams)
     body, shown_rows = rank_table(teams, stat, order, limit, total)
     phrase = STATS[stat]["phrase"]
@@ -253,6 +274,8 @@ def ranking_text(teams, stat, order="most", limit=None, total=False):
     ]
     if shown_rows > limit:
         lines.append(f"({shown_rows} teams shown because of a tie at the cutoff.)")
+    if stat in RATING_EXPLAINED:
+        lines.append(RATING_EXPLAINED[stat])
     if shown_rows < len(teams):
         more = 10 if shown_rows < 10 else len(teams)
         lines.append(f"Want more? Try 'top {more} {order} {phrase}'.")

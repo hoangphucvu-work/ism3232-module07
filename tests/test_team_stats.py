@@ -147,3 +147,19 @@ def test_compare_one_team_totals(teams):
     )
     assert "Goals conceded 27 vs xGA 33.134" in text
     assert "-6.134" in text
+
+
+@pytest.mark.parametrize(
+    "order, expected_word, top_team",
+    [
+        ("most", "best", "Arsenal"),
+        ("best", "best", "Arsenal"),
+        ("fewest", "worst", "Burnley"),
+        ("worst", "worst", "Burnley"),
+    ],
+)
+def test_ratings_always_say_best_or_worst(teams, order, expected_word, top_team):
+    text = team_stats.ranking_text(teams, "defence_rating", order, 1)
+    assert f"Teams with the {expected_word} defence" in text
+    assert f"Try 'top 10 {expected_word} defence'" in text
+    assert f"| 1 | {top_team} |" in text

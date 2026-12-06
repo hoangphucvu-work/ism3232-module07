@@ -11,6 +11,7 @@ import re
 
 from settings import (
     DEFAULT_TABLE_LIMIT,
+    SEASON,
     SUPPORTED_STATS_TEXT,
     UNSUPPORTED_STAT_WORDS,
 )
@@ -24,6 +25,22 @@ HELP_TEXT = (
     "conceded vs xGA', 'teams that scored more goals than their xG', 'who is "
     "the best team?', 'list teams', 'note Arsenal: Saka is fit' to ask staff "
     "to add a note, or 'check request 1'."
+)
+
+# Questions about which season or year the data is from.
+SEASON_TEXT = (
+    f"My data covers only the {SEASON} Premier League season (20 clubs and "
+    "380 matches). I have no data for any other season."
+)
+YEAR = re.compile(r"\b(19|20)\d\d\b")
+
+# Greetings and help questions, answered with HELP_TEXT.
+GREETING_WORDS = {"hi", "hello", "hey", "hiya", "howdy", "help"}
+HELP_PHRASES = (
+    "what can you do",
+    "what do you do",
+    "how do i use",
+    "how does this work",
 )
 
 # Word groups used to read stats questions.
@@ -104,6 +121,9 @@ class KeywordModel:
         teams = find_teams_in_text(text, self.team_names)
         stats = find_stats_in_text(text)
         total = bool(words & TOTAL_WORDS)
+        # "How many points did Arsenal get?" asks for the season total.
+        if "how many" in text.lower() and stats == ["points"]:
+            total = True
 
         # "predict ..." always means a match prediction.
         if "predict" in words or "prediction" in words:
@@ -113,7 +133,7 @@ class KeywordModel:
 
         # Stats that are not in the data (shots, possession, home/away...).
         if words & set(UNSUPPORTED_STAT_WORDS) and (stats or len(teams) < 2):
-            return {"text": SUPPORTED_STATS_TEXT}
+            return {"text": SUPPORTED_STATS_TEXT, "certain": True}
 
         if stats:
             return self.stats_decision(text, words, stats, teams, total)
@@ -132,7 +152,12 @@ class KeywordModel:
         if len(teams) == 1:
             return self.tool("get_team_stats", team_name=teams[0], total=total)
 
-        # Greetings ("hello") and anything else get the same friendly help text.
+        # Greetings and "what can you do?" get the help text for sure; anything
+        # else gets it too, but marked unsure so a real model may try instead.
+        if "season" in words or "seasons" in words or YEAR.search(text):
+            return {"text": SEASON_TEXT, "certain": True}
+        if words & GREETING_WORDS or any(p in text.lower() for p in HELP_PHRASES):
+            return {"text": HELP_TEXT, "certain": True}
         return {"text": HELP_TEXT}
 
     def stats_decision(self, text, words, stats, teams, total):

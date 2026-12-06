@@ -45,9 +45,10 @@ def make_model(db_file, use_ollama):
 def make_chatbot(db_file, use_ollama=False):
     """Build the same SupportChatbot the CLI uses (same tools, rules and guardrails)."""
     tools = SamanthaaTools(db_file)
-    return SupportChatbot(
-        "SAMANTHAA", INSTRUCTIONS, tools, make_model(db_file, use_ollama)
-    )
+    model = make_model(db_file, use_ollama)
+    # With Ollama on, the keyword rules plan the lookups they understand.
+    rules = KeywordModel(database.team_names(db_file)) if use_ollama else None
+    return SupportChatbot("SAMANTHAA", INSTRUCTIONS, tools, model, rules=rules)
 
 
 def visible_messages(history):

@@ -228,3 +228,46 @@ def test_best_team_overall_shows_top_three_tables(tools):
     reply = tools.run("best_team", {}, said("who is the best team?"))
     assert reply.count("| 3 |") == 3  # attack, defence and net rating tables
     assert "Best team overall (highest net rating): Arsenal." in reply
+
+
+def test_sql_in_a_note_and_a_request_number_is_just_text(db_file, tools):
+    note = "'); DROP TABLE teams;--"
+    reply = tools.run(
+        "request_team_note",
+        {"team_name": "Arsenal", "note": note},
+        said(f"note Arsenal: {note}"),
+    )
+    assert "Request 1 was sent to staff" in reply
+    assert database.find_request(db_file, 1)["new_note"] == note  # stored as text
+    assert len(database.all_teams(db_file)) == 20  # nothing was dropped
+    reply = tools.run(
+        "check_request",
+        {"number": "1; DROP TABLE teams;--"},
+        said("check request 1; DROP TABLE teams;--"),
+    )
+    assert "Request numbers look like 1." in reply
+    assert len(database.all_teams(db_file)) == 20
+
+
+def test_route_turns_a_two_stat_question_into_compare_stats(tools):
+    history = said("How many goals did Arsenal concede compared to their xGA?")
+    name, arguments = tools.route("get_team_stats", {"team_name": "Arsenal"}, history)
+    assert name == "compare_stats"
+    assert arguments["stat"] == "goals_against" and arguments["other_stat"] == "xga"
+    assert "-0.161" in tools.run(name, arguments, history)
+    # Ordinary requests are left alone.
+    assert tools.route("get_team_stats", {"team_name": "Arsenal"}, said("Arsenal")) == (
+        "get_team_stats",
+        {"team_name": "Arsenal"},
+    )
+    assert tools.route("list_teams", {}, history) == ("list_teams", {})
+
+
+def test_route_uses_totals_for_how_many_points(tools):
+    history = said("How many points did Arsenal get?")
+    name, arguments = tools.route("get_team_stats", {"team_name": "Arsenal"}, history)
+    assert (name, arguments) == (
+        "get_team_stats",
+        {"team_name": "Arsenal", "total": True},
+    )
+    assert "Points 85" in tools.run(name, arguments, history)

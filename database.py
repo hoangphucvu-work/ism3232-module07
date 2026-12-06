@@ -11,7 +11,6 @@
 # treated as plain text and cannot run as SQL (SQL injection).
 
 import csv
-import os
 import re
 import sqlite3
 
@@ -141,10 +140,20 @@ def setup_database(db_file):
 
 
 def reset_database(db_file):
-    """Delete the database file (if it exists) and rebuild it from scratch."""
-    if os.path.exists(db_file):
-        os.remove(db_file)
-    setup_database(db_file)
+    """Delete all three tables, then build them again from schema.sql.
+
+    change_requests is dropped first because it refers to teams. The CSV data
+    is loaded again afterwards, so every evaluation run starts from the same
+    20 teams and 380 matches with no change requests.
+    """
+    conn = sqlite3.connect(db_file)
+    conn.execute("DROP TABLE IF EXISTS change_requests")
+    conn.execute("DROP TABLE IF EXISTS fixtures")
+    conn.execute("DROP TABLE IF EXISTS teams")
+    conn.commit()
+    conn.close()
+    create_tables(db_file)
+    load_csv_data(db_file)
 
 
 # ---------------------------------------------------------------------------

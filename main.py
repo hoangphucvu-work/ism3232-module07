@@ -30,11 +30,11 @@ def build_chatbot(db_file=DB_FILE, offline=False):
 
     ollama = OllamaModel(MODEL_NAME)
     if offline or not ollama.is_available():
-        model = keyword_model
-    else:
-        model = FallbackModel(ollama, keyword_model)
-
-    return SupportChatbot("SAMANTHAA", INSTRUCTIONS, tools, model)
+        return SupportChatbot("SAMANTHAA", INSTRUCTIONS, tools, keyword_model)
+    # Ollama writes the answers; the keyword rules plan the lookups they
+    # understand (and answer on their own if Ollama is not running).
+    model = FallbackModel(ollama, keyword_model)
+    return SupportChatbot("SAMANTHAA", INSTRUCTIONS, tools, model, rules=keyword_model)
 
 
 def main(argv=None):
