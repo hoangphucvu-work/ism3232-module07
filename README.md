@@ -234,7 +234,8 @@ The first run scored 29/36. What changed to reach 42/42:
   (for example when they send a message), not the moment staff send it.
 - The offline keyword model only understands the phrasings it was written for.
 - Predictions use a single season of data and ignore home advantage, injuries,
-  transfers, H2H records, rivalries, and form. They are estimates, not betting advice.
+  transfers, H2H records, rivalries, and form. 
+
 
 ## AI use
 
@@ -252,4 +253,6 @@ the role of the chatbot, asks for questions for me to actually see flaws in my
 original work logic by neglecting the defensive statistics with earlier vision, 
 and do the task with Claude code. The integrated AI of VS code also assists
 with auto-suggestions of the code, although the suggestions are quite hit-and-miss.
+Claude code also provided me explanations for errors and bugs and guidance on how
+to potentially fixed the bugs. 
 
