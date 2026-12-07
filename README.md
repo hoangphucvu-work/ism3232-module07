@@ -1,6 +1,6 @@
 # SAMANTHAA Support Agent
 
-[![Demo video]
+[![Demo video link: https://youtu.be/SBHLjZMyOmY
 
 **Author:** Hoang Phuc Vu · **Course:** [ISM3232 Business Application Development] (Unit 4 Capstone, Modules 13–16)
 
