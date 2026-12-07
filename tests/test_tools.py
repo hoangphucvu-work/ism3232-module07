@@ -10,7 +10,7 @@ def said(text):
     return [{"role": "user", "content": text}]
 
 
-def test_tool_list_has_nine_tools(tools):
+def test_tool_list_has_twelve_tools(tools):
     names = [tool.__name__ for tool in tools.tool_list()]
     assert names == [
         "predict_match",
@@ -22,6 +22,9 @@ def test_tool_list_has_nine_tools(tools):
         "compare_stats",
         "compare_teams",
         "best_team",
+        "suggest_team_nickname",
+        "suggest_stat_synonym",
+        "check_handoff",
     ]
 
 

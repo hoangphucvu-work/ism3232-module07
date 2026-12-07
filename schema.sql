@@ -50,15 +50,52 @@ CREATE TABLE IF NOT EXISTS fixtures (
 
 -- ---------------------------------------------------------------------------
 -- change_requests: the "single checked door" (Module 12 / 15)
--- The agent may only FILE a request here. Nothing in teams changes until a
--- staff member approves it with database.approve_request().
+-- The agent may only FILE a request here. Nothing changes until a staff
+-- member approves it with database.approve_request(). Three kinds:
+--   note        -> new_note becomes team_name's analyst note
+--   team_alias  -> new_note becomes a nickname for team_name
+--   stat_alias  -> new_note becomes another word for the stat
 -- Starts empty.
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS change_requests (
     number     INTEGER PRIMARY KEY AUTOINCREMENT,
-    team_name  TEXT    NOT NULL REFERENCES teams (name),
-    new_note   TEXT    NOT NULL,
+    kind       TEXT    NOT NULL DEFAULT 'note'
+               CHECK (kind IN ('note', 'team_alias', 'stat_alias')),
+    team_name  TEXT    REFERENCES teams (name),   -- empty for a stat_alias
+    stat       TEXT,                              -- only for a stat_alias
+    new_note   TEXT    NOT NULL,                  -- the note, or the new word
     status     TEXT    NOT NULL DEFAULT 'waiting'
                CHECK (status IN ('waiting', 'approved', 'rejected')),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ---------------------------------------------------------------------------
+-- aliases: nicknames and stat words that STAFF approved (customer ideas)
+-- The built-in aliases in settings.py always win over these.
+-- Starts empty.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS aliases (
+    alias          TEXT    PRIMARY KEY,           -- e.g. 'the arteta boys'
+    kind           TEXT    NOT NULL CHECK (kind IN ('team', 'stat')),
+    target         TEXT    NOT NULL,              -- club name or stat key
+    request_number INTEGER REFERENCES change_requests (number)
+);
+
+-- ---------------------------------------------------------------------------
+-- handoffs: questions the chatbot passed to a human (betting words, or a
+-- question it could not finish). Staff read them in the Staff tab and either
+-- reply (status 'answered') or close them without a reply ('closed').
+-- Starts empty.
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS handoffs (
+    number       INTEGER PRIMARY KEY AUTOINCREMENT,
+    message      TEXT    NOT NULL,                -- what the customer typed
+    reason       TEXT    NOT NULL
+                 CHECK (reason IN ('handoff_word', 'too_many_rounds')),
+    trigger_word TEXT    NOT NULL DEFAULT '',     -- e.g. 'bet'
+    status       TEXT    NOT NULL DEFAULT 'open'
+                 CHECK (status IN ('open', 'answered', 'closed')),
+    staff_reply  TEXT    NOT NULL DEFAULT '',
+    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    decided_at   TIMESTAMP                        -- when staff replied or closed it
 );

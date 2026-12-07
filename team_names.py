@@ -6,6 +6,9 @@
 # Two jobs, both pure functions (no database, no model) so they are easy to test:
 #   resolve_team_name(text, known)   -> one exact club name, or None
 #   find_teams_in_text(text, known)  -> every club mentioned, in typed order
+#
+# Both also take an optional "extra" dict of nicknames that staff approved
+# (database.approved_aliases(db, "team")). The built-in aliases always win.
 
 import re
 
@@ -22,22 +25,24 @@ def normalize(text):
     return " ".join(text.split())
 
 
-def name_lookup(known_teams):
+def name_lookup(known_teams, extra=None):
     """Build {normalized name or alias: exact club name} for the known clubs.
 
-    Real club names come first; aliases are only added if they point to a club
-    that is actually in the database.
+    Real club names come first, then the built-in aliases, then the approved
+    nicknames in extra. Aliases are only added if they point to a club that is
+    actually in the database, and never replace an earlier entry.
     """
     lookup = {}
     for team in known_teams:
         lookup[normalize(team)] = team
-    for alias, team in TEAM_ALIASES.items():
-        if team in known_teams:
-            lookup.setdefault(normalize(alias), team)
+    for aliases in (TEAM_ALIASES, extra or {}):
+        for alias, team in aliases.items():
+            if team in known_teams:
+                lookup.setdefault(normalize(alias), team)
     return lookup
 
 
-def resolve_team_name(text, known_teams):
+def resolve_team_name(text, known_teams, extra=None):
     """Return the exact club name for one typed team name, or None if unknown.
 
     Matching rules, tried in order:
@@ -48,7 +53,7 @@ def resolve_team_name(text, known_teams):
     wanted = normalize(text)
     if wanted == "":
         return None
-    lookup = name_lookup(known_teams)
+    lookup = name_lookup(known_teams, extra)
     if wanted in lookup:
         return lookup[wanted]
 
@@ -58,7 +63,7 @@ def resolve_team_name(text, known_teams):
     return None
 
 
-def find_teams_in_text(text, known_teams):
+def find_teams_in_text(text, known_teams, extra=None):
     """Return the clubs mentioned in a sentence, in the order they were typed.
 
     "Predict Spurs vs Man City" -> ["Tottenham", "Manchester City"]
@@ -68,7 +73,7 @@ def find_teams_in_text(text, known_teams):
     """
     sentence = " " + normalize(text) + " "
     found = []  # list of (position, club)
-    lookup = name_lookup(known_teams)
+    lookup = name_lookup(known_teams, extra)
     for key in sorted(lookup, key=len, reverse=True):
         needle = " " + key + " "  # spaces = whole words only
         position = sentence.find(needle)

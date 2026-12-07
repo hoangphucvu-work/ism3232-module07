@@ -34,11 +34,12 @@ CONCEDE_WORDS = {"conceded", "concede", "conceding", "concedes", "allowed", "aga
 # ---------------------------------------------------------------------------
 
 
-def resolve_stat(text):
+def resolve_stat(text, extra=None):
     """Return the stat key for one stat name (key, alias or label), or None.
 
     "goals conceded", "Goals conceded per 90", "goals_against", "xGA/90"
-    all -> "goals_against" / "xga".
+    all -> "goals_against" / "xga". extra holds stat words staff approved
+    (database.approved_aliases(db, "stat")); built-in aliases win.
     """
     wanted = normalize(str(text).replace("_", " ").replace("/", " "))
     wanted = re.sub(r"\b(per (90|match|game)|90|totals?|season)\b", " ", wanted)
@@ -49,10 +50,12 @@ def resolve_stat(text):
         return STAT_ALIASES[wanted]
     if wanted == "goals":
         return "goals_for"
+    if extra and wanted in extra and extra[wanted] in STATS:
+        return extra[wanted]
     return None
 
 
-def find_stats_in_text(text):
+def find_stats_in_text(text, extra=None):
     """Return the stats mentioned in a sentence, in the order they were typed.
 
     Longer phrases are matched first ("expected goals against" before
@@ -65,6 +68,9 @@ def find_stats_in_text(text):
     concede = any(f" {word} " in sentence for word in CONCEDE_WORDS)
     lookup = dict(STAT_ALIASES)
     lookup["goals"] = "goals_against" if concede else "goals_for"
+    for word, stat in (extra or {}).items():  # approved stat words
+        if stat in STATS:
+            lookup.setdefault(word, stat)
     found = []  # (position, stat)
     for key in sorted(lookup, key=len, reverse=True):
         needle = " " + key + " "

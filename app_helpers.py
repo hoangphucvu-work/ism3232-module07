@@ -15,7 +15,7 @@ from agent import SupportChatbot
 from fallback_model import FallbackModel
 from keyword_model import KeywordModel
 from ollama_model import OllamaModel
-from settings import DB_FILE, INSTRUCTIONS, MODEL_NAME, staff_passcode
+from settings import DB_FILE, INSTRUCTIONS, MODEL_NAME, STATS, staff_passcode
 from tools import SamanthaaTools
 
 # Lets tests (or a second copy of the app) use a different database file
@@ -36,7 +36,7 @@ def make_model(db_file, use_ollama):
                         is running; if not, the keyword rules answer instead,
                         so the app keeps working with no Ollama at all.
     """
-    keyword_model = KeywordModel(database.team_names(db_file))
+    keyword_model = KeywordModel(database.team_names(db_file), db_file)
     if use_ollama:
         return FallbackModel(OllamaModel(MODEL_NAME), keyword_model)
     return keyword_model
@@ -47,7 +47,7 @@ def make_chatbot(db_file, use_ollama=False):
     tools = SamanthaaTools(db_file)
     model = make_model(db_file, use_ollama)
     # With Ollama on, the keyword rules plan the lookups they understand.
-    rules = KeywordModel(database.team_names(db_file)) if use_ollama else None
+    rules = KeywordModel(database.team_names(db_file), db_file) if use_ollama else None
     return SupportChatbot("SAMANTHAA", INSTRUCTIONS, tools, model, rules=rules)
 
 
@@ -111,3 +111,62 @@ def staff_decision(db_file, number, approve):
     if approve:
         return database.approve_request(db_file, number)
     return database.reject_request(db_file, number)
+
+
+def describe_request(request):
+    """Return one line for the Staff tab saying what a request asks for.
+
+    note        -> "Note for Arsenal: Saka is fit"
+    team_alias  -> "New nickname for Arsenal: 'the arteta boys'"
+    stat_alias  -> "New word for attack rating: 'firepower'"
+    """
+    kind = request.get("kind") or "note"
+    word = request["new_note"]
+    if kind == "team_alias":
+        return f"New nickname for {request['team_name']}: '{word}'"
+    if kind == "stat_alias":
+        return f"New word for {STATS[request['stat']]['phrase']}: '{word}'"
+    return f"Note for {request['team_name']}: {word}"
+
+
+def describe_alias(alias):
+    """Return one line for an approved alias, e.g. "'firepower' means attack rating"."""
+    if alias["kind"] == "stat":
+        return f"'{alias['alias']}' means {STATS[alias['target']]['phrase']}"
+    return f"'{alias['alias']}' means {alias['target']}"
+
+
+def handoff_counts(db_file):
+    """Return {"open": n, "answered": n, "closed": n} for the Staff tab metrics."""
+    counts = {"open": 0, "answered": 0, "closed": 0}
+    for row in database.handoff_report(db_file):
+        counts[row["status"]] = row["handoff_count"]
+    return counts
+
+
+def describe_handoff(handoff):
+    """Return one line saying why a question was passed to a human."""
+    if handoff["reason"] == "handoff_word":
+        return f"Handoff word: '{handoff['trigger_word']}'"
+    return "The chatbot could not finish the answer"
+
+
+def deliver_staff_replies(bot, db_file):
+    """Add staff replies to this chat's handoffs to the conversation, once each.
+
+    Called on every Streamlit rerun, so the customer sees the reply in the chat
+    without typing "check handoff N". Returns how many replies were added.
+    """
+    added = 0
+    for number in bot.tools.chat_handoffs(bot.history):
+        handoff = database.find_handoff(db_file, number)
+        if handoff is None or handoff["status"] != "answered":
+            continue
+        text = f"Staff reply to handoff {number}: {handoff['staff_reply']}"
+        already = any(
+            m["role"] == "assistant" and m["content"] == text for m in bot.history
+        )
+        if not already:
+            bot.history.append({"role": "assistant", "content": text})
+            added += 1
+    return added

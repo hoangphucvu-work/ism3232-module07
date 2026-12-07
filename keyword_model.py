@@ -8,7 +8,9 @@
 #   {"tool": name, "arguments": {...}}  -> a tool request (checked by tools.run)
 
 import re
+import sqlite3
 
+import database
 from settings import (
     DEFAULT_TABLE_LIMIT,
     SEASON,
@@ -24,7 +26,15 @@ HELP_TEXT = (
     "'Liverpool' for its stats, 'top 5 most goals conceded', 'Arsenal goals "
     "conceded vs xGA', 'teams that scored more goals than their xG', 'who is "
     "the best team?', 'list teams', 'note Arsenal: Saka is fit' to ask staff "
-    "to add a note, or 'check request 1'."
+    "to add a note, 'suggestion: type the suggestion' to suggest a new "
+    "nickname or stat word, or 'check request 1'."
+)
+
+# Shown when a "suggestion:" message cannot be read.
+SUGGESTION_HELP = (
+    "To suggest a new word, say what it means after 'suggestion:', for "
+    "example 'suggestion: the Arteta boys for Arsenal' or 'suggestion: "
+    "firepower for attack'. Staff must approve it before it works."
 )
 
 # Questions about which season or year the data is from.
@@ -88,6 +98,45 @@ VERSUS = re.compile(r"\s+(?:vs\.?|v\.?|versus|against)\s+", re.IGNORECASE)
 NOTE = re.compile(
     r"^\s*(?:add\s+)?note\s+(?:for\s+|on\s+)?(.+?)\s*:\s*(.+?)\s*$", re.IGNORECASE
 )
+# The general command: "suggestion: the Arteta boys for Arsenal"
+SUGGESTION = re.compile(r"^\s*suggestions?\s*:\s*(.*?)\s*$", re.IGNORECASE)
+#   after "suggestion:" -> "WORD for / means / = TARGET"
+SUGGEST_PAIR = re.compile(
+    r"^(.+?)\s+(?:for|means|=|->)\s+(.+?)\s*[?.!]*$", re.IGNORECASE
+)
+# Other ways to suggest new words (staff must approve them):
+#   "nickname Arsenal: the Arteta boys", "synonym attack: firepower"
+SUGGEST_SHORT = re.compile(
+    r"^\s*(?:suggest\s+|add\s+)?(?:a\s+|new\s+)*(nickname|alias|synonym)\s+"
+    r"(?:for\s+)?(.+?)\s*:\s*(.+?)\s*$",
+    re.IGNORECASE,
+)
+#   "Can you add 'the Arteta boys' as a nickname for Arsenal?"
+#   "'firepower' should be a synonym for attack"
+SUGGEST_LONG = re.compile(
+    r"^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
+    r"(?:add|suggest|use|count|treat)?\s*(.+?)\s+"
+    r"(?:as|is|should\s+be|could\s+be)\s+(?:a\s+|an\s+|another\s+)?(?:new\s+)?"
+    r"(nickname|alias|synonym|word|name)\s+(?:for|of)\s+(.+?)\s*[?.!]*\s*$",
+    re.IGNORECASE,
+)
+# Messages that talk about new words but match neither pattern above. The
+# rules step aside for these, so a real model can pick a suggest_* tool
+# (offline, the help text shows the short form).
+SUGGEST_HINTS = {
+    "nickname",
+    "nicknames",
+    "synonym",
+    "synonyms",
+    "alias",
+    "aliases",
+    "understand",
+}
+SUGGEST_PHRASES = ("also called", "known as", "as meaning", "should mean")
+QUOTES = " \"'\u2018\u2019\u201c\u201d"
+
+# "check handoff 3", "any reply to handoff #3?"
+HANDOFF = re.compile(r"\bhandoff\s*#?\s*(\d+)\b", re.IGNORECASE)
 # "check request 1", "status of request #2"
 REQUEST = re.compile(r"\brequest\s*#?\s*(\d+)\b", re.IGNORECASE)
 
@@ -95,9 +144,27 @@ REQUEST = re.compile(r"\brequest\s*#?\s*(\d+)\b", re.IGNORECASE)
 class KeywordModel:
     """Pick a tool (or a friendly reply) with simple keyword rules."""
 
-    def __init__(self, team_names):
-        """Store the exact club names the database knows about."""
+    def __init__(self, team_names, db_file=None):
+        """Store the exact club names the database knows about.
+
+        db_file is optional: with it, nicknames and stat words that staff
+        approved are understood too (read again for every message, so an
+        approval works straight away).
+        """
         self.team_names = list(team_names)
+        self.db_file = db_file
+        self.team_words = {}  # approved nicknames, refreshed by decide()
+        self.stat_words = {}  # approved stat words, refreshed by decide()
+
+    def load_aliases(self):
+        """Read the approved nicknames and stat words from the database."""
+        if self.db_file is None:
+            return
+        try:
+            self.team_words = database.approved_aliases(self.db_file, "team")
+            self.stat_words = database.approved_aliases(self.db_file, "stat")
+        except sqlite3.Error:  # an old database with no aliases table
+            self.team_words, self.stat_words = {}, {}
 
     def decide(self, instructions, history, tools):
         """Return the next decision for the chatbot based on the conversation."""
@@ -105,8 +172,15 @@ class KeywordModel:
         if history and history[-1]["role"] == "tool":
             return {"text": history[-1]["content"]}
 
+        self.load_aliases()
         text = self.last_user_message(history)
         words = {word.strip("?.!,;:'\"").lower() for word in text.split()}
+
+        suggestion = self.suggestion(text)
+        if suggestion:
+            return suggestion
+        if words & SUGGEST_HINTS or any(p in text.lower() for p in SUGGEST_PHRASES):
+            return {"text": HELP_TEXT}  # not certain: the model decides
 
         note = NOTE.match(text)
         if note:
@@ -114,12 +188,16 @@ class KeywordModel:
                 "request_team_note", team_name=note.group(1), note=note.group(2)
             )
 
+        handoff = HANDOFF.search(text)
+        if handoff:
+            return self.tool("check_handoff", number=handoff.group(1))
+
         request = REQUEST.search(text)
         if request and ("check" in words or "status" in words):
             return self.tool("check_request", number=request.group(1))
 
-        teams = find_teams_in_text(text, self.team_names)
-        stats = find_stats_in_text(text)
+        teams = self.find_teams(text)
+        stats = find_stats_in_text(text, self.stat_words)
         total = bool(words & TOTAL_WORDS)
         # "How many points did Arsenal get?" asks for the season total.
         if "how many" in text.lower() and stats == ["points"]:
@@ -159,6 +237,53 @@ class KeywordModel:
         if words & GREETING_WORDS or any(p in text.lower() for p in HELP_PHRASES):
             return {"text": HELP_TEXT, "certain": True}
         return {"text": HELP_TEXT}
+
+    def suggestion(self, text):
+        """Return a suggest_* tool request for a suggestion message, or None.
+
+        "suggestion: the Arteta boys for Arsenal" is the general command;
+        "nickname Arsenal: ..." and "... as a synonym for attack" also work.
+        The target decides the tool: a club gets a nickname, a stat gets
+        another word.
+        """
+        general = SUGGESTION.match(text)
+        if general:
+            text = general.group(1)
+        short = SUGGEST_SHORT.match(text)
+        full = SUGGEST_LONG.match(text)
+        pair = SUGGEST_PAIR.match(text) if general else None
+        if short:
+            kind, target, word = short.group(1), short.group(2), short.group(3)
+        elif full:
+            word, kind, target = full.group(1), full.group(2), full.group(3)
+        elif pair:
+            word, kind, target = pair.group(1), "", pair.group(2)
+        elif general:
+            return {"text": SUGGESTION_HELP}  # not certain: a model may read it
+        else:
+            return None
+        word = word.strip(QUOTES)
+        target = target.strip(QUOTES)
+        teams = self.find_teams(target)
+        stats = find_stats_in_text(target, self.stat_words)
+        if teams:
+            return self.tool("suggest_team_nickname", team_name=teams[0], nickname=word)
+        if stats:
+            return self.tool("suggest_stat_synonym", stat=stats[0], synonym=word)
+        # Neither a club nor a stat: let the toolbox explain what it knows.
+        if kind == "":
+            return {
+                "text": f"I couldn't find a Premier League club or a stat "
+                f"called '{target}'. {SUGGESTION_HELP}",
+                "certain": True,
+            }
+        if kind.lower() in ("nickname", "alias", "name"):
+            return self.tool("suggest_team_nickname", team_name=target, nickname=word)
+        return self.tool("suggest_stat_synonym", stat=target, synonym=word)
+
+    def find_teams(self, text):
+        """The clubs named in text, including staff-approved nicknames."""
+        return find_teams_in_text(text, self.team_names, self.team_words)
 
     def stats_decision(self, text, words, stats, teams, total):
         """Pick a stats tool for a message that names at least one stat."""
@@ -233,7 +358,7 @@ class KeywordModel:
         sides = VERSUS.split(text.strip(), maxsplit=1)
         if len(sides) == 2:
             return (self.pick_team(sides[0], last=True), self.pick_team(sides[1]))
-        teams = find_teams_in_text(text, self.team_names)
+        teams = self.find_teams(text)
         if len(teams) >= 2:
             return (teams[0], teams[1])
         return None
@@ -244,7 +369,7 @@ class KeywordModel:
         For the left side we take the LAST club named ("Predict Spurs" -> Spurs);
         for the right side the FIRST one.
         """
-        teams = find_teams_in_text(side, self.team_names)
+        teams = self.find_teams(side)
         if teams:
             return teams[-1] if last else teams[0]
         return side.strip(" ?.!,")

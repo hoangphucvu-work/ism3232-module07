@@ -26,7 +26,7 @@ def build_chatbot(db_file=DB_FILE, offline=False):
     """Create the database, tools and model, and return a ready chatbot."""
     database.setup_database(db_file)
     tools = SamanthaaTools(db_file)
-    keyword_model = KeywordModel(database.team_names(db_file))
+    keyword_model = KeywordModel(database.team_names(db_file), db_file)
 
     ollama = OllamaModel(MODEL_NAME)
     if offline or not ollama.is_available():

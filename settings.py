@@ -366,7 +366,37 @@ TEAM_ALIASES = {
 }
 
 # ---------------------------------------------------------------------------
-# Streamlit Staff tab passcode (Module 15)
+# Customer suggestions: new team nicknames and new words for stats
+# ---------------------------------------------------------------------------
+# Customers may SUGGEST a nickname ("the Arteta boys" -> Arsenal) or another
+# word for a stat ("firepower" -> attack rating). Like an analyst note, a
+# suggestion is only a waiting request: SAMANTHAA understands the new word
+# only after staff approve it. The aliases above always win over approved ones.
+MAX_SUGGESTION_WORDS = 4
+MAX_SUGGESTION_LENGTH = 30
+# Words that can never be a nickname or stat word on their own, because they
+# already steer how questions are read ("the", "best", "predict", ...). A
+# suggestion made ONLY of these words is refused; "the Arteta boys" is fine.
+RESERVED_WORDS = {
+    "a", "an", "the", "and", "or", "of", "for", "to", "in", "on", "at", "by",
+    "with", "from", "than", "vs", "v", "versus", "against", "is", "are",
+    "was", "were", "be", "it", "they", "their", "them", "he", "she", "we",
+    "you", "i", "me", "my", "our", "your", "who", "what", "which", "how",
+    "many", "much", "did", "do", "does", "team", "teams", "club", "clubs",
+    "side", "sides", "best", "worst", "better", "worse", "strongest",
+    "weakest", "stronger", "weaker", "most", "fewest", "least", "more",
+    "less", "fewer", "top", "bottom", "highest", "lowest", "higher", "lower",
+    "over", "above", "under", "below", "predict", "prediction", "list",
+    "note", "request", "check", "status", "nickname", "synonym", "alias",
+    "word", "help", "hi", "hello", "hey", "season", "seasons", "total",
+    "totals", "per", "match", "matches", "game", "games", "win", "draw",
+    "loss", "goals", "goal", "stats", "stat", "rating", "ratings", "league",
+    "premier", "epl", "football", "soccer", "staff", "manager", "approve",
+    "yes", "no", "not", "all", "every", "any", "one", "two", "three",
+}  # fmt: skip
+
+# ---------------------------------------------------------------------------
+# Streamlit Staff tab passcode
 # ---------------------------------------------------------------------------
 # The Staff tab can approve changes, so it sits behind a simple passcode.
 # For a real deployment, set your own passcode in an environment variable
@@ -376,7 +406,7 @@ TEAM_ALIASES = {
 # used. It is NOT a secret - it is printed in the README on purpose. Never
 # commit a real password to this file.
 STAFF_PASSCODE_ENV = "SAMANTHAA_STAFF_PASSCODE"
-DEFAULT_STAFF_PASSCODE = "staff-demo"
+DEFAULT_STAFF_PASSCODE = "748288"
 
 
 def staff_passcode():
@@ -407,6 +437,13 @@ HANDOFF_REPLY = (
     "I can't help with betting, gambling, or financial advice, so I'm passing "
     "you to a human agent. Please don't share any personal, account, or "
     "payment information here."
+)
+
+# Added to a handoff reply once the handoff is saved for staff. The customer
+# uses the number to read the staff reply ("check handoff 3").
+HANDOFF_NUMBER = (
+    " Your handoff number is {number}. A staff member will reply; type "
+    "'check handoff {number}' to see it."
 )
 
 # Shown when the model is unavailable or gives up.
@@ -470,8 +507,15 @@ INSTRUCTIONS = (
     "as the tool gives them. If the user names two teams AND a stat, compare "
     "the stat instead of predicting; if they say 'predict', predict. "
     "If a stat is not in the data, say which stats are available. "
+    "If the user asks about a handoff (like 'check handoff 3'), use "
+    "check_handoff with that number and repeat the result exactly. "
     "If the user asks to add an analyst note to a team, use request_team_note "
     "and explain that nothing changes until staff approve it. "
+    "If the user suggests a new nickname for a team (for example 'suggestion: "
+    "the Arteta boys for Arsenal'), use suggest_team_nickname; "
+    "if they suggest another word for a stat, use suggest_stat_synonym. Both "
+    "only send the idea to staff: say the new word will only work after staff "
+    "approve it. "
     "Never give betting, gambling, or financial advice, and never ask for "
     "personal, account, or payment information. "
     "Only state facts that appear in these instructions or in tool results. "

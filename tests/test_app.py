@@ -66,7 +66,7 @@ def test_ollama_toggle_still_works_without_ollama(db_file, monkeypatch):
 
 def test_web_chatbot_has_same_guardrails_as_cli(db_file):
     bot = app_helpers.make_chatbot(db_file)
-    assert bot.respond("Should I bet on Arsenal?") == HANDOFF_REPLY
+    assert bot.respond("Should I bet on Arsenal?").startswith(HANDOFF_REPLY)
     assert "could not find 'Barcelona'" in bot.respond("Arsenal vs Barcelona")
 
 

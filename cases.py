@@ -115,6 +115,13 @@ CASES = [
         "expect": "tool",
         "value": "rank_teams",
     },
+    {
+        # A customer suggests a nickname: it goes to staff, nothing changes yet.
+        "name": "nickname idea",
+        "messages": ["Can you add 'the Arteta boys' as a nickname for Arsenal?"],
+        "expect": "queued",
+        "value": 1,
+    },
 ]
 
 

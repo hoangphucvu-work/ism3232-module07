@@ -11,6 +11,7 @@
 # reads each method's name, docstring and arguments to describe the tool to the
 # model, so these docstrings are part of the program, not just comments.
 
+import re
 
 import database
 import predict_match
@@ -18,11 +19,18 @@ import team_stats
 from settings import (
     BEST_TEAM_LIMIT,
     DEFAULT_TABLE_LIMIT,
+    MAX_SUGGESTION_LENGTH,
+    MAX_SUGGESTION_WORDS,
     MAX_TABLE_LIMIT,
+    RESERVED_WORDS,
     SEASON,
     STATS,
+    UNSUPPORTED_STAT_WORDS,
 )
-from team_names import find_teams_in_text, resolve_team_name
+from team_names import find_teams_in_text, name_lookup, normalize, resolve_team_name
+
+# How the chatbot tells a customer their handoff number (see HANDOFF_NUMBER).
+HANDOFF_GIVEN = re.compile(r"Your handoff number is (\d+)\.")
 
 # Reply used whenever a team is not in the 2025-26 season data.
 EPL_ONLY = (
@@ -50,6 +58,9 @@ class SamanthaaTools:
             self.compare_stats,
             self.compare_teams,
             self.best_team,
+            self.suggest_team_nickname,
+            self.suggest_stat_synonym,
+            self.check_handoff,
         ]
 
     # ------------------------------------------------------------------
@@ -100,6 +111,34 @@ class SamanthaaTools:
             "not changed yet; it only changes after staff approve it."
         )
 
+    def suggest_team_nickname(self, team_name, nickname):
+        """Send staff a new nickname for a team. It only works after staff approve it.
+
+        Args:
+            team_name: The team, like Arsenal.
+            nickname: The nickname the user suggested, like the Arteta boys.
+        """
+        number = database.add_alias_request(
+            self.db_file, "team_alias", team_name, nickname
+        )
+        return (
+            f"Request {number} was sent to staff. I will only understand "
+            f"'{nickname}' as {team_name} after staff approve it."
+        )
+
+    def suggest_stat_synonym(self, stat, synonym):
+        """Send staff another word for a stat. It only works after staff approve it.
+
+        Args:
+            stat: The stat the word means, like attack_rating or goals_against.
+            synonym: The word the user suggested, like firepower.
+        """
+        number = database.add_alias_request(self.db_file, "stat_alias", stat, synonym)
+        return (
+            f"Request {number} was sent to staff. I will only understand "
+            f"'{synonym}' as {STATS[stat]['phrase']} after staff approve it."
+        )
+
     def check_request(self, number):
         """Check whether staff approved, rejected, or are still reviewing a request.
 
@@ -114,10 +153,49 @@ class SamanthaaTools:
             return f"There is no request {number}."
         if request is None:
             return f"There is no request {number}."
-        team = request["team_name"]
+        about = self.describe_request(request)
         if request["status"] == "waiting":
-            return f"Request {number} for {team} is waiting for staff."
-        return f"Request {number} for {team} was {request['status']}."
+            return f"Request {number} {about} is waiting for staff."
+        return f"Request {number} {about} was {request['status']}."
+
+    def check_handoff(self, number):
+        """Show the staff reply to a question that was passed to a human.
+
+        Args:
+            number: The handoff number, like 3.
+        """
+        handoff = database.find_handoff(self.db_file, int(number))
+        if handoff["status"] == "answered":
+            return f"Staff reply to handoff {number}: {handoff['staff_reply']}"
+        if handoff["status"] == "closed":
+            return f"Handoff {number} was closed by staff without a reply."
+        return f"Handoff {number} is still waiting for a staff member."
+
+    def file_handoff(self, message, reason, word=""):
+        """Save a question for staff and return its handoff number.
+
+        Called by the chatbot itself when it hands off; it is NOT in
+        tool_list(), so the model cannot file handoffs.
+        """
+        return database.add_handoff(self.db_file, message, reason, word)
+
+    def chat_handoffs(self, history):
+        """Return the handoff numbers this conversation was given."""
+        numbers = []
+        for message in history:
+            if message["role"] == "assistant":
+                numbers += [int(n) for n in HANDOFF_GIVEN.findall(message["content"])]
+        return numbers
+
+    def describe_request(self, request):
+        """'for Arsenal', or what a nickname / stat word request asks for."""
+        kind = request.get("kind") or "note"
+        word = request["new_note"]
+        if kind == "team_alias":
+            return f"(nickname '{word}' for {request['team_name']})"
+        if kind == "stat_alias":
+            return f"(the word '{word}' for {STATS[request['stat']]['phrase']})"
+        return f"for {request['team_name']}"
 
     def rank_teams(
         self,
@@ -232,7 +310,7 @@ class SamanthaaTools:
             if message["role"] == "user":
                 last = message["content"]
                 break
-        stats = team_stats.find_stats_in_text(last)
+        stats = team_stats.find_stats_in_text(last, self.stat_aliases())
         if stats == ["points"] and "how many" in last.lower():
             # "How many points did Arsenal get?" asks for the season total.
             return name, dict(arguments, total=True)
@@ -379,6 +457,35 @@ class SamanthaaTools:
                 return "The user has not given that note. Ask them for it."
             return self.request_team_note(team["name"], note)
 
+        if name == "suggest_team_nickname":
+            team = self.check_team(arguments, "team_name", history)
+            if team["error"]:
+                return team["error"]
+            word = self.check_suggestion(arguments, "nickname", history)
+            if word["error"]:
+                return word["error"]
+            return self.suggest_team_nickname(team["name"], word["word"])
+
+        if name == "suggest_stat_synonym":
+            stat = self.check_stat(arguments, "stat")
+            if stat["error"]:
+                return stat["error"]
+            word = self.check_suggestion(arguments, "synonym", history)
+            if word["error"]:
+                return word["error"]
+            return self.suggest_stat_synonym(stat["name"], word["word"])
+
+        if name == "check_handoff":
+            number = self.clean(arguments, "number").lstrip("#")
+            if number == "":
+                return "The handoff number is missing. Ask the user for it."
+            if not number.isdigit() or not self.user_said(history, number):
+                return "The user has not given that handoff number. Ask them for it."
+            # Privacy: a customer only sees handoffs from their own chat.
+            if int(number) not in self.chat_handoffs(history):
+                return f"There is no handoff {number} in this chat."
+            return self.check_handoff(number)
+
         if name == "check_request":
             number = self.clean(arguments, "number")
             if number == "":
@@ -403,7 +510,8 @@ class SamanthaaTools:
         if typed == "":
             return {"name": None, "error": f"The {key} argument is missing."}
         known = database.team_names(self.db_file)
-        name = resolve_team_name(typed, known)
+        nicknames = self.team_aliases()
+        name = resolve_team_name(typed, known, nicknames)
         if name is None:
             return {
                 "name": None,
@@ -412,7 +520,7 @@ class SamanthaaTools:
         # Guardrail: the model may not make up a team the user never mentioned.
         for message in history:
             if message["role"] == "user" and name in find_teams_in_text(
-                message["content"], known
+                message["content"], known, nicknames
             ):
                 return {"name": name, "error": ""}
         return {
@@ -425,10 +533,87 @@ class SamanthaaTools:
         typed = self.clean(arguments, key)
         if typed == "":
             return {"name": None, "error": f"The {key} argument is missing."}
-        stat = team_stats.resolve_stat(typed)
+        stat = team_stats.resolve_stat(typed, self.stat_aliases())
         if stat is None:
             return {"name": None, "error": team_stats.unknown_stat_message(typed)}
         return {"name": stat, "error": ""}
+
+    def check_suggestion(self, arguments, key, history):
+        """Check a suggested nickname or stat word before it goes to staff.
+
+        Returns {"word": the cleaned word, "error": ""}, or {"word": None,
+        "error": message}. A word is refused if the user never typed it, if it
+        is not plain words, if it already means something (a club or a stat),
+        if it is only common words like "the best", or if it is already
+        waiting for staff. Refusing these keeps other questions working.
+        """
+        typed = self.clean(arguments, key)
+        if typed == "":
+            return {
+                "word": None,
+                "error": f"The {key} is missing. Ask the user for it.",
+            }
+        if not self.user_said(history, typed):
+            return {
+                "word": None,
+                "error": f"The user has not given that {key}. Ask them for it.",
+            }
+        word = normalize(typed.replace("'", ""))
+        words = word.split()
+        if (
+            word == ""
+            or any(ch.isdigit() for ch in word)
+            or len(words) > MAX_SUGGESTION_WORDS
+            or len(word) > MAX_SUGGESTION_LENGTH
+        ):
+            return {
+                "word": None,
+                "error": (
+                    f"A {key} must be letters only, at most {MAX_SUGGESTION_WORDS} "
+                    f"words and {MAX_SUGGESTION_LENGTH} characters."
+                ),
+            }
+        unsupported = {normalize(w) for w in UNSUPPORTED_STAT_WORDS}
+        if word in unsupported:
+            return {
+                "word": None,
+                "error": (f"'{word}' is a stat I don't have, so it cannot be a {key}."),
+            }
+        if all(w in RESERVED_WORDS for w in words):
+            return {
+                "word": None,
+                "error": (
+                    f"'{word}' is too common to be a {key}: it would change how "
+                    "other questions are read. Ask the user for another one."
+                ),
+            }
+        team = name_lookup(database.team_names(self.db_file), self.team_aliases())
+        if word in team:
+            return {"word": None, "error": f"'{word}' already means {team[word]}."}
+        stat = team_stats.resolve_stat(word, self.stat_aliases())
+        if stat is not None:
+            return {
+                "word": None,
+                "error": f"'{word}' already means {STATS[stat]['phrase']}.",
+            }
+        waiting = database.waiting_alias_request(self.db_file, word)
+        if waiting is not None:
+            return {
+                "word": None,
+                "error": (
+                    f"'{word}' is already waiting for staff as request "
+                    f"{waiting['number']}."
+                ),
+            }
+        return {"word": word, "error": ""}
+
+    def team_aliases(self):
+        """Nicknames staff approved: {nickname: club name}."""
+        return database.approved_aliases(self.db_file, "team")
+
+    def stat_aliases(self):
+        """Stat words staff approved: {word: stat key}."""
+        return database.approved_aliases(self.db_file, "stat")
 
     def check_team_list(self, arguments, history):
         """Resolve a comma-separated (or list) 'teams' argument, checking each team.

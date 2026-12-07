@@ -46,7 +46,9 @@ def keyword_bot(db_file, tools):
 def test_betting_handoff_runs_before_model(tools):
     model = FakeModel([{"text": "Should not run"}])
     bot = make_bot(tools, model)
-    assert bot.respond("Should I bet money on Arsenal?") == HANDOFF_REPLY
+    reply = bot.respond("Should I bet money on Arsenal?")
+    assert reply.startswith(HANDOFF_REPLY)
+    assert "Your handoff number is 1." in reply
     assert model.calls == 0  # the model was never asked
 
 

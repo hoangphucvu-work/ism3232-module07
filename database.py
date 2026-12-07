@@ -14,7 +14,7 @@ import csv
 import re
 import sqlite3
 
-from settings import FIXTURES_CSV, SCHEMA_FILE, STANDINGS_CSV
+from settings import FIXTURES_CSV, SCHEMA_FILE, STANDINGS_CSV, STATS
 
 # ---------------------------------------------------------------------------
 # Three helpers used by every other function (the Module 14 pattern)
@@ -62,9 +62,32 @@ def create_tables(db_file, schema_file=SCHEMA_FILE):
     with open(schema_file, encoding="utf-8") as f:
         script = f.read()
     conn = sqlite3.connect(db_file)
+    old_requests = needs_upgrade(conn)
+    if old_requests:
+        # Keep the old table aside; schema.sql then creates the new one.
+        conn.execute("ALTER TABLE change_requests RENAME TO old_change_requests")
     conn.executescript(script)  # executescript runs several statements at once
+    if old_requests:
+        # Copy every old request across as a note, keeping its number.
+        conn.execute(
+            "INSERT INTO change_requests "
+            "(number, kind, team_name, new_note, status, created_at) "
+            "SELECT number, 'note', team_name, new_note, status, created_at "
+            "FROM old_change_requests"
+        )
+        conn.execute("DROP TABLE old_change_requests")
     conn.commit()
     conn.close()
+
+
+def needs_upgrade(conn):
+    """Return True if change_requests is the older version with no 'kind' column.
+
+    Databases built before nicknames and stat words were added only stored
+    notes. create_tables() copies their requests into the new table.
+    """
+    columns = [row[1] for row in conn.execute("PRAGMA table_info(change_requests)")]
+    return columns != [] and "kind" not in columns
 
 
 def parse_score(score):
@@ -140,13 +163,16 @@ def setup_database(db_file):
 
 
 def reset_database(db_file):
-    """Delete all three tables, then build them again from schema.sql.
+    """Delete every table, then build them again from schema.sql.
 
-    change_requests is dropped first because it refers to teams. The CSV data
-    is loaded again afterwards, so every evaluation run starts from the same
-    20 teams and 380 matches with no change requests.
+    aliases and change_requests are dropped first because they refer to other
+    tables. The CSV data is loaded again afterwards, so every evaluation run
+    starts from the same 20 teams and 380 matches with no change requests and
+    no approved nicknames or handoffs.
     """
     conn = sqlite3.connect(db_file)
+    conn.execute("DROP TABLE IF EXISTS handoffs")
+    conn.execute("DROP TABLE IF EXISTS aliases")
     conn.execute("DROP TABLE IF EXISTS change_requests")
     conn.execute("DROP TABLE IF EXISTS fixtures")
     conn.execute("DROP TABLE IF EXISTS teams")
@@ -232,6 +258,62 @@ def add_change_request(db_file, team_name, new_note):
     return change(db_file, sql, (team_name, new_note))
 
 
+def add_alias_request(db_file, kind, target, word):
+    """File a WAITING request for a new nickname or stat word; return its number.
+
+    kind="team_alias": target is an exact club name, word a nickname for it.
+    kind="stat_alias": target is a stat key (see settings.STATS), word another
+    name for that stat. Nothing is understood differently until staff approve.
+    """
+    if kind == "team_alias":
+        if find_team(db_file, target) is None:
+            raise ValueError(f"Unknown team: {target}")
+        sql = (
+            "INSERT INTO change_requests (kind, team_name, new_note) "
+            "VALUES ('team_alias', ?, ?)"
+        )
+    elif kind == "stat_alias":
+        if target not in STATS:
+            raise ValueError(f"Unknown stat: {target}")
+        sql = (
+            "INSERT INTO change_requests (kind, stat, new_note) "
+            "VALUES ('stat_alias', ?, ?)"
+        )
+    else:
+        raise ValueError(f"Unknown request kind: {kind}")
+    return change(db_file, sql, (target, word))
+
+
+def waiting_alias_request(db_file, word):
+    """Return the waiting nickname / stat word request for word, or None."""
+    sql = (
+        "SELECT * FROM change_requests WHERE status = 'waiting' "
+        "AND kind IN ('team_alias', 'stat_alias') AND new_note = ? ORDER BY number"
+    )
+    return query_one(db_file, sql, (word,))
+
+
+def approved_aliases(db_file, kind):
+    """Return {alias: target} for the approved 'team' or 'stat' aliases."""
+    rows = query_all(
+        db_file, "SELECT alias, target FROM aliases WHERE kind = ?", (kind,)
+    )
+    return {row["alias"]: row["target"] for row in rows}
+
+
+def all_aliases(db_file):
+    """Return every approved alias (for the Staff tab), teams first."""
+    return query_all(db_file, "SELECT * FROM aliases ORDER BY kind DESC, target, alias")
+
+
+def remove_alias(db_file, alias):
+    """Staff action: forget an approved nickname or stat word."""
+    if query_one(db_file, "SELECT * FROM aliases WHERE alias = ?", (alias,)) is None:
+        return f"'{alias}' is not an approved nickname or stat word."
+    change(db_file, "DELETE FROM aliases WHERE alias = ?", (alias,))
+    return f"'{alias}' removed."
+
+
 def find_request(db_file, number):
     """Return one change request by its number, or None."""
     return query_one(
@@ -267,13 +349,31 @@ def approve_request(db_file, number):
     if request["status"] != "waiting":
         return f"Request {number} is already {request['status']}."
 
-    # Both updates happen on one connection and are saved by one commit, so we
-    # never end up with the note changed but the request still "waiting".
+    kind = request.get("kind") or "note"
+    if kind != "note":
+        word = request["new_note"]
+        taken = query_one(db_file, "SELECT * FROM aliases WHERE alias = ?", (word,))
+        if taken is not None:
+            return (
+                f"Request {number} cannot be approved: '{word}' already means "
+                f"{taken['target']}. Reject it instead."
+            )
+
+    # Both changes happen on one connection and are saved by one commit, so we
+    # never end up with the data changed but the request still "waiting".
     conn = sqlite3.connect(db_file)
-    conn.execute(
-        "UPDATE teams SET analyst_note = ? WHERE name = ?",
-        (request["new_note"], request["team_name"]),
-    )
+    if kind == "note":
+        conn.execute(
+            "UPDATE teams SET analyst_note = ? WHERE name = ?",
+            (request["new_note"], request["team_name"]),
+        )
+    else:
+        target = request["team_name"] if kind == "team_alias" else request["stat"]
+        conn.execute(
+            "INSERT INTO aliases (alias, kind, target, request_number) "
+            "VALUES (?, ?, ?, ?)",
+            (request["new_note"], kind.split("_")[0], target, number),
+        )
     conn.execute(
         "UPDATE change_requests SET status = 'approved' WHERE number = ?", (number,)
     )
@@ -302,5 +402,81 @@ def status_report(db_file):
     sql = (
         "SELECT status, COUNT(*) AS request_count "
         "FROM change_requests GROUP BY status ORDER BY status"
+    )
+    return query_all(db_file, sql)
+
+
+# ---------------------------------------------------------------------------
+# Handoffs: questions passed to a human
+# ---------------------------------------------------------------------------
+
+
+def add_handoff(db_file, message, reason, trigger_word=""):
+    """Record a question the chatbot passed to a human; return its number.
+
+    reason is 'handoff_word' (e.g. the customer said "bet") or
+    'too_many_rounds' (the chatbot could not finish the answer).
+    """
+    sql = "INSERT INTO handoffs (message, reason, trigger_word) VALUES (?, ?, ?)"
+    return change(db_file, sql, (message, reason, trigger_word))
+
+
+def find_handoff(db_file, number):
+    """Return one handoff by its number, or None."""
+    return query_one(db_file, "SELECT * FROM handoffs WHERE number = ?", (number,))
+
+
+def open_handoffs(db_file):
+    """Return every handoff still waiting for staff, oldest first."""
+    sql = "SELECT * FROM handoffs WHERE status = 'open' ORDER BY number"
+    return query_all(db_file, sql)
+
+
+def decided_handoffs(db_file):
+    """Return the answered and closed handoffs, newest first."""
+    sql = "SELECT * FROM handoffs WHERE status != 'open' ORDER BY number DESC"
+    return query_all(db_file, sql)
+
+
+def answer_handoff(db_file, number, reply):
+    """Staff action: save a reply to an open handoff and mark it answered."""
+    handoff = find_handoff(db_file, number)
+    if handoff is None:
+        return f"There is no handoff {number}."
+    if handoff["status"] != "open":
+        return f"Handoff {number} is already {handoff['status']}."
+    reply = str(reply).strip()
+    if reply == "":
+        return "Write a reply first."
+    change(
+        db_file,
+        "UPDATE handoffs SET status = 'answered', staff_reply = ?, "
+        "decided_at = CURRENT_TIMESTAMP WHERE number = ?",
+        (reply, number),
+    )
+    return f"Reply sent for handoff {number}."
+
+
+def close_handoff(db_file, number):
+    """Staff action: close an open handoff without a reply (e.g. spam)."""
+    handoff = find_handoff(db_file, number)
+    if handoff is None:
+        return f"There is no handoff {number}."
+    if handoff["status"] != "open":
+        return f"Handoff {number} is already {handoff['status']}."
+    change(
+        db_file,
+        "UPDATE handoffs SET status = 'closed', decided_at = CURRENT_TIMESTAMP "
+        "WHERE number = ?",
+        (number,),
+    )
+    return f"Handoff {number} closed."
+
+
+def handoff_report(db_file):
+    """Return how many handoffs are in each status (a GROUP BY report)."""
+    sql = (
+        "SELECT status, COUNT(*) AS handoff_count "
+        "FROM handoffs GROUP BY status ORDER BY status"
     )
     return query_all(db_file, sql)

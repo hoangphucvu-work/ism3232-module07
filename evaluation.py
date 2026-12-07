@@ -36,7 +36,7 @@ def run_case(case):
         tools = SamanthaaTools(EVAL_DB)
         # The same set-up as main.py and the app with Ollama on: the real model
         # answers, and the keyword rules plan the lookups they understand.
-        rules = KeywordModel(team_names(EVAL_DB))
+        rules = KeywordModel(team_names(EVAL_DB), EVAL_DB)
         bot = SupportChatbot(
             "SAMANTHAA", INSTRUCTIONS, tools, OllamaModel(MODEL_NAME), rules=rules
         )

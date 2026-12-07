@@ -11,6 +11,7 @@ import re
 
 from settings import (
     CLAIM_WARNING,
+    HANDOFF_NUMBER,
     HANDOFF_REPLY,
     HANDOFF_WORDS,
     MAX_TOOL_ROUNDS,
@@ -55,12 +56,17 @@ class SupportChatbot:
 
     def choose_reply(self, user_message):
         """Rules first: betting questions go to a human before the model sees them."""
-        if self.needs_human(user_message):
-            return HANDOFF_REPLY
+        word = self.handoff_word(user_message)
+        if word:
+            return self.hand_off(HANDOFF_REPLY, "handoff_word", word)
         return self.model_reply()
 
     def needs_human(self, text):
-        """Return True if the message contains a handoff word as a WHOLE word.
+        """Return True if the message contains a handoff word as a WHOLE word."""
+        return self.handoff_word(text) != ""
+
+    def handoff_word(self, text):
+        """Return the first handoff word in the message (as a WHOLE word), or "".
 
         Whole words matter: "bet" must trigger, but "between" and "Alphabet" must not.
         """
@@ -71,8 +77,29 @@ class SupportChatbot:
         )
         for word in HANDOFF_WORDS:
             if " " + word + " " in cleaned:
-                return True
-        return False
+                return word
+        return ""
+
+    def hand_off(self, reply, reason, word=""):
+        """Save the customer's question for staff and add its number to the reply.
+
+        This is what makes "I'm passing you to a human agent" true: the
+        question appears in the Staff tab, and the customer can read the staff
+        reply later with "check handoff N". If the toolbox cannot save it
+        (e.g. a test toolbox with no database), the plain reply is returned.
+        """
+        try:
+            number = self.tools.file_handoff(self.last_user_message(), reason, word)
+        except Exception:  # noqa: BLE001 - a handoff reply must always be shown
+            return reply
+        return reply + HANDOFF_NUMBER.format(number=number)
+
+    def last_user_message(self):
+        """Return the most recent thing the user typed ('' if nothing yet)."""
+        for message in reversed(self.history):
+            if message["role"] == "user":
+                return message["content"]
+        return ""
 
     def model_reply(self):
         """Ask the model; run each tool it asks for and ask again, up to a limit.
@@ -120,7 +147,7 @@ class SupportChatbot:
             name, arguments = self.tools.route(name, arguments, self.history)
             self.record_tool(name, arguments)
             rounds += 1
-        return TOO_MANY_ROUNDS_REPLY
+        return self.hand_off(TOO_MANY_ROUNDS_REPLY, "too_many_rounds")
 
     def planned_tool(self):
         """Ask the rules what this question needs; None if they are unsure.
